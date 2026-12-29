@@ -78,11 +78,50 @@ class Settings(BaseSettings):
         description="GitHub Personal Access Token with repo/actions write permissions",
     )
 
-    # Persistent Storage Settings (Cloudflare R2 / S3-compatible / Local fallback)
+    # Persistent Storage Settings (Backblaze B2 / Supabase Storage / Cloudflare R2 / S3 / Local fallback)
     STORAGE_PROVIDER: str = Field(
         default="local",
-        description="Persistent storage provider: 'r2' | 's3' | 'local'",
+        description="Persistent storage provider: 'b2' | 'supabase' | 's3' | 'r2' | 'local'",
     )
+    # Generic S3-compatible / Backblaze B2 (10 GB free, no credit card for private buckets)
+    S3_ENDPOINT_URL: str = Field(
+        default="",
+        description="S3-compatible endpoint URL (e.g. https://s3.us-west-004.backblazeb2.com)",
+    )
+    S3_REGION: str = Field(
+        default="",
+        description="S3/B2 region (e.g. us-west-004 for Backblaze B2, auto for Cloudflare R2)",
+    )
+    S3_BUCKET_NAME: str = Field(
+        default="",
+        description="S3/B2 persistent storage bucket name",
+    )
+    S3_ACCESS_KEY_ID: str = Field(
+        default="",
+        description="S3/B2 Access Key ID (Backblaze keyID)",
+    )
+    S3_SECRET_ACCESS_KEY: str = Field(
+        default="",
+        description="S3/B2 Secret Access Key (Backblaze applicationKey)",
+    )
+    S3_PUBLIC_URL: str = Field(
+        default="",
+        description="Optional public CDN base URL for S3/B2 bucket",
+    )
+    # Supabase Storage (1 GB free, 5 GB egress/mo, no credit card required)
+    SUPABASE_URL: str = Field(
+        default="",
+        description="Supabase project URL (e.g. https://<project-ref>.supabase.co)",
+    )
+    SUPABASE_SERVICE_ROLE_KEY: str = Field(
+        default="",
+        description="Supabase service_role key for private bucket upload/download",
+    )
+    SUPABASE_STORAGE_BUCKET: str = Field(
+        default="vantyx-renders",
+        description="Supabase Storage private bucket name",
+    )
+    # Cloudflare R2 (10 GB free, requires payment method on file)
     R2_ACCOUNT_ID: str = Field(
         default="",
         description="Cloudflare Account ID for R2 storage (e.g. 32-char hex string)",
@@ -150,6 +189,14 @@ class Settings(BaseSettings):
     YOUTUBE_CLIENT_ID: str = Field(default="", description="Google OAuth2 Client ID for publishing")
     YOUTUBE_CLIENT_SECRET: str = Field(default="", description="Google OAuth2 Client Secret for publishing")
     YOUTUBE_REDIRECT_URI: str = Field(default="http://localhost:8000/api/v1/distribution/oauth/callback", description="OAuth callback redirect URI")
+    MOCK_INSTAGRAM_PUBLISHING: bool = Field(default=True, description="Simulate Instagram posts instead of publishing them")
+    INSTAGRAM_APP_ID: str = Field(default="", description="Instagram App ID from the Meta App Dashboard")
+    INSTAGRAM_APP_SECRET: str = Field(default="", description="Instagram App Secret from the Meta App Dashboard")
+    INSTAGRAM_REDIRECT_URI: str = Field(default="http://localhost:8000/api/v1/channels/instagram/callback", description="Instagram login callback URI")
+    INSTAGRAM_API_VERSION: str = Field(default="v27.0", description="Instagram Graph API version")
+    OWNER_PASSWORD: str = Field(default="", description="Password for the single owner. Required in production; empty disables sign-in locally")
+    CAPTIONS_ENABLED: bool = Field(default=True, description="Transcribe speech and burn captions when faster-whisper is installed")
+    WHISPER_MODEL: str = Field(default="base", description="faster-whisper model: tiny | base | small")
     MOCK_YOUTUBE_PUBLISHING: bool = Field(default=False, description="Enable simulated publishing provider for safe offline test execution")
     GEMINI_API_KEY: str = Field(default="", description="Gemini API Key for multimodal scene analysis")
 

@@ -240,6 +240,11 @@ class BatchIntakeRequest(BaseModel):
         default=None,
         description="Optional registered creator ID for commercial rights linkage",
     )
+    channel_ids: Optional[List[int]] = Field(
+        default=None,
+        max_length=50,
+        description="Channels that should receive the videos made from these URLs",
+    )
     is_own_gameplay: bool = Field(
         default=False,
         description="Caller claim of own gameplay (verified against creator record)",

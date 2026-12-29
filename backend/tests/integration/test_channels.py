@@ -1,0 +1,350 @@
+"""Multi-channel routing, approval, publishing and owner sign-in."""
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+from sqlalchemy import delete
+
+from app.core import auth
+from app.core.config import settings
+from app.core.security import decrypt_token, encrypt_token
+from app.db.models.channel import Channel
+from app.db.models.distribution import PublishSchedule, YouTubeAccount
+from app.db.models.production import RenderJob
+from app.db.models.rights import RightsRecord
+from app.db.models.selection import CandidateClip
+from app.db.models.source import VideoSource
+from app.modules.channels import publishers
+from app.modules.channels.publishers import InstagramClient, PublishError, PublishResult
+from app.modules.channels.service import ChannelService
+from app.modules.distribution.service import DistributionService
+from app.modules.storage.persistent_storage import PersistentStorageService
+
+API = "/api/v1/channels"
+
+
+@pytest.fixture(autouse=True)
+async def clean_channels(async_db_session, monkeypatch):
+    monkeypatch.setattr(settings, "MOCK_YOUTUBE_PUBLISHING", True)
+    monkeypatch.setattr(settings, "MOCK_INSTAGRAM_PUBLISHING", True)
+    yield
+    await async_db_session.rollback()
+    await async_db_session.execute(delete(PublishSchedule))
+    await async_db_session.execute(delete(Channel))
+    await async_db_session.commit()
+
+
+@pytest.fixture
+async def video(async_db_session, tmp_path):
+    db = async_db_session
+    path = tmp_path / "short.mp4"
+    path.write_bytes(b"0" * 4096)
+    source = VideoSource(video_id=uuid.uuid4().hex[:11], title="Heist", source_url="https://youtu.be/x")
+    db.add(source)
+    await db.flush()
+    db.add(RightsRecord(source_id=source.id, permission_status="own_gameplay", commercial_use_allowed=True))
+    clip = CandidateClip(
+        source_id=source.id, start_time=0, end_time=25, duration_seconds=25,
+        title_suggestion="GTA 6: Vault Escape #Shorts", overall_score=90,
+    )
+    db.add(clip)
+    await db.flush()
+    job = RenderJob(
+        candidate_id=clip.id, source_id=source.id, status="completed",
+        output_file_path=str(path), storage_key="renders/short.mp4",
+    )
+    db.add(job)
+    await db.commit()
+    return job
+
+
+async def make_channel(client, platform="youtube", **extra):
+    body = {"platform": platform, "name": f"{platform}-{uuid.uuid4().hex[:5]}", **extra}
+    response = await client.post(API, json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def queue(client, job, *channels):
+    return await client.post(
+        f"{API}/queue", json={"render_job_id": job.id, "channel_ids": [c["id"] for c in channels]}
+    )
+
+
+async def make_due(db, schedule_id):
+    schedule = await db.get(PublishSchedule, schedule_id, populate_existing=True)
+    schedule.scheduled_time = datetime.now(timezone.utc) - timedelta(minutes=1)
+    await db.commit()
+    return schedule
+
+
+async def test_one_video_goes_to_each_chosen_channel_with_its_own_details(async_client, video):
+    yt = await make_channel(async_client, hashtags="GTA6 gaming", slots=["10:30"])
+    ig = await make_channel(async_client, "instagram", hashtags="#reels", slots=["18:00"], auto_approve=True)
+    await make_channel(async_client)  # not chosen
+
+    items = (await queue(async_client, video, yt, ig)).json()
+
+    assert {i["channel_id"] for i in items} == {yt["id"], ig["id"]}
+    by_platform = {i["platform"]: i for i in items}
+    assert by_platform["youtube"]["status"] == "awaiting_approval"
+    assert by_platform["instagram"]["status"] == "scheduled"
+    assert by_platform["youtube"]["description"].endswith("#GTA6 #gaming #Shorts")
+    assert by_platform["instagram"]["description"].endswith("#reels")
+    assert "AstroRebel" not in by_platform["instagram"]["description"]
+
+
+async def test_same_video_cannot_be_queued_twice_on_a_channel(async_client, video):
+    channel = await make_channel(async_client)
+    assert (await queue(async_client, video, channel)).status_code == 201
+    assert (await queue(async_client, video, channel)).status_code == 400
+
+
+async def test_channels_do_not_compete_for_slots(async_client, video):
+    a = await make_channel(async_client, slots=["12:00"])
+    b = await make_channel(async_client, slots=["12:00"])
+    items = (await queue(async_client, video, a, b)).json()
+    assert items[0]["scheduled_time"] == items[1]["scheduled_time"]
+
+
+async def test_nothing_is_posted_before_approval(async_client, async_db_session, video):
+    channel = await make_channel(async_client)
+    item = (await queue(async_client, video, channel)).json()[0]
+    await make_due(async_db_session, item["id"])
+
+    assert (await async_client.post("/api/v1/distribution/publish-due")).json()["total_due"] == 0
+    forced = await async_client.post(f"/api/v1/distribution/publish/{item['id']}?force_live=true")
+    assert forced.status_code == 400
+
+    approved = (await async_client.post(f"{API}/queue/{item['id']}/approve")).json()
+    assert approved["status"] == "scheduled"
+    assert datetime.fromisoformat(approved["scheduled_time"]).replace(tzinfo=timezone.utc) > datetime.now(timezone.utc)
+
+    await make_due(async_db_session, item["id"])
+    result = (await async_client.post("/api/v1/distribution/publish-due")).json()
+    assert [r["status"] for r in result["results"]] == ["published"]
+    assert result["results"][0]["is_mock"] is True
+
+
+async def test_unconnected_channel_fails_instead_of_pretending(async_client, async_db_session, video, monkeypatch):
+    monkeypatch.setattr(settings, "MOCK_YOUTUBE_PUBLISHING", False)
+    channel = await make_channel(async_client, auto_approve=True)
+    item = (await queue(async_client, video, channel)).json()[0]
+    published = await ChannelService.publish(async_db_session, await make_due(async_db_session, item["id"]))
+    assert published.status == "failed"
+    assert "Connect" in published.error_message
+
+
+async def test_each_youtube_channel_uses_its_own_login(async_client, async_db_session, video, monkeypatch):
+    monkeypatch.setattr(settings, "MOCK_YOUTUBE_PUBLISHING", False)
+    db = async_db_session
+    sent = []
+
+    async def fake_upload(token, path, title, description, tags, visibility):
+        sent.append((token, visibility))
+        return PublishResult(f"vid{len(sent)}", "https://youtube.com/shorts/x")
+
+    monkeypatch.setattr("app.modules.channels.service.publish_youtube", fake_upload)
+    for n in ("one", "two"):
+        channel = await make_channel(async_client, auto_approve=True)
+        account = YouTubeAccount(
+            channel_id=f"UC_{n}_{uuid.uuid4().hex[:6]}", channel_title=n, is_active=False,
+            access_token=encrypt_token(f"token-{n}"), token_expiry=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+        db.add(account)
+        await db.commit()
+        await ChannelService.attach_youtube(db, await db.get(Channel, channel["id"]), account)
+        item = (await queue(async_client, video, channel)).json()[0]
+        assert (await ChannelService.publish(db, await make_due(db, item["id"]))).status == "published"
+
+    assert sent == [("token-one", "public"), ("token-two", "public")]
+
+
+async def test_a_video_is_only_claimed_once(async_client, async_db_session, video):
+    channel = await make_channel(async_client, auto_approve=True)
+    item = (await queue(async_client, video, channel)).json()[0]
+    schedule = await make_due(async_db_session, item["id"])
+    await ChannelService.publish(async_db_session, schedule)
+    with pytest.raises(ValueError):
+        await ChannelService.publish(async_db_session, schedule)
+
+
+async def test_instagram_gets_a_temporary_link_and_refreshes_its_login(
+    async_client, async_db_session, video, monkeypatch
+):
+    monkeypatch.setattr(settings, "MOCK_INSTAGRAM_PUBLISHING", False)
+    db = async_db_session
+    channel = await make_channel(async_client, "instagram", auto_approve=True)
+    row = await db.get(Channel, channel["id"])
+    row.external_id, row.access_token = "178", encrypt_token("old")
+    row.token_expiry = datetime.now(timezone.utc) + timedelta(days=3)
+    await db.commit()
+    sent = []
+
+    async def refresh(token):
+        return "new", datetime.now(timezone.utc) + timedelta(days=60)
+
+    async def publish(token, user_id, url, caption):
+        sent.append((token, user_id, url, caption))
+        return PublishResult("9", "https://instagram.com/reel/9")
+
+    async def link(job, expires_seconds=3600):
+        return "https://files.example/short.mp4?sig=1"
+
+    monkeypatch.setattr(InstagramClient, "refresh", refresh)
+    monkeypatch.setattr(InstagramClient, "publish_reel", publish)
+    monkeypatch.setattr(PersistentStorageService, "temporary_url", link)
+    item = (await queue(async_client, video, channel)).json()[0]
+    result = await ChannelService.publish(db, await make_due(db, item["id"]))
+
+    assert result.status == "published", result.error_message
+    assert sent[0][:3] == ("new", "178", "https://files.example/short.mp4?sig=1")
+    assert "Vault Escape" in sent[0][3]
+    await db.refresh(row)
+    assert decrypt_token(row.access_token) == "new"
+
+
+async def test_instagram_reel_flow_waits_for_processing(monkeypatch):
+    calls = []
+    states = iter(["IN_PROGRESS", "FINISHED"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/media"):
+            return httpx.Response(200, json={"id": "c1"})
+        if request.url.path.endswith("/c1"):
+            return httpx.Response(200, json={"status_code": next(states)})
+        if request.url.path.endswith("/media_publish"):
+            return httpx.Response(200, json={"id": "m1"})
+        return httpx.Response(500)  # link lookup fails, yet the reel is live
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        publishers.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    monkeypatch.setattr(InstagramClient, "POLL_SECONDS", 0)
+    result = await InstagramClient.publish_reel("t", "178", "https://x/v.mp4", "hi")
+    assert result.external_id == "m1"
+    assert [path.rsplit("/", 1)[1] for _, path in calls] == ["media", "c1", "c1", "media_publish", "m1"]
+
+
+async def test_youtube_upload_sends_the_file_and_visibility(monkeypatch, tmp_path):
+    path = tmp_path / "v.mp4"
+    path.write_bytes(b"abc" * 1000)
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = await request.aread()
+        if request.method == "POST":
+            seen["metadata"] = body
+            return httpx.Response(200, headers={"Location": "https://upload.example/session"})
+        seen["file"] = body
+        return httpx.Response(200, json={"id": "abc123"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        publishers.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    result = await publishers.publish_youtube("t", str(path), "T", "D", ["a"], "public")
+    assert result.url.endswith("/abc123")
+    assert b'"privacyStatus":"public"' in seen["metadata"].replace(b" ", b"")
+    assert seen["file"] == path.read_bytes()
+
+
+async def test_login_link_connects_only_the_channel_it_was_made_for(async_client, async_db_session, monkeypatch):
+    monkeypatch.setattr(settings, "YOUTUBE_CLIENT_ID", "id")
+    monkeypatch.setattr(settings, "YOUTUBE_CLIENT_SECRET", "secret")
+    channel = await make_channel(async_client)
+    url = (await async_client.post(f"{API}/{channel['id']}/connect")).json()["auth_url"]
+    state = parse_qs(urlparse(url).query)["state"][0]
+    response = await async_client.get(
+        "/api/v1/distribution/oauth/callback", params={"code": "mock_auth_code_1", "state": state}
+    )
+    assert "connected=" in response.headers["location"]
+    listed = (await async_client.get(API)).json()
+    assert [c["is_connected"] for c in listed] == [True]
+    assert "token" not in str(listed).lower()
+    assert await ChannelService.channel_from_state(async_db_session, state + "x", "youtube") is None
+
+
+async def test_batches_remember_their_channels(async_client, async_db_session, video):
+    channel = await make_channel(async_client)
+    url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    bad = await async_client.post("/api/v1/discovery/sources/batch", json={"urls": [url], "channel_ids": [99999]})
+    assert bad.status_code == 400
+    ok = await async_client.post(
+        "/api/v1/discovery/sources/batch", json={"urls": [url], "channel_ids": [channel["id"]]}
+    )
+    assert ok.status_code == 201
+    # Nothing chosen: the video is kept but not sent to a channel by accident
+    assert await DistributionService.allocate_daily_slots_for_renders(async_db_session, [video]) == []
+    queued = await DistributionService.allocate_daily_slots_for_renders(
+        async_db_session, [video], channel_ids=[channel["id"]]
+    )
+    assert [s.channel_id for s in queued] == [channel["id"]]
+
+
+async def test_interrupted_upload_is_flagged_not_repeated(async_client, async_db_session, video):
+    channel = await make_channel(async_client, auto_approve=True)
+    item = (await queue(async_client, video, channel)).json()[0]
+    schedule = await async_db_session.get(PublishSchedule, item["id"])
+    schedule.status = "publishing"
+    schedule.updated_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    await async_db_session.commit()
+    await ChannelService.fail_interrupted(async_db_session)
+    await async_db_session.refresh(schedule)
+    assert schedule.status == "failed"
+
+
+# ---------------- Sign-in ----------------
+
+async def test_password_protects_the_api(async_client, monkeypatch):
+    monkeypatch.setattr(settings, "OWNER_PASSWORD", "correct horse battery")
+    monkeypatch.setattr(settings, "CRON_SECRET", "cron-secret")
+    assert (await async_client.get(API)).status_code == 401
+    assert (await async_client.get("/api/v1/health")).status_code == 200
+    assert (await async_client.post("/api/v1/auth/login", json={"password": "nope"})).status_code == 401
+
+    tokens = (await async_client.post("/api/v1/auth/login", json={"password": "correct horse battery"})).json()
+    signed_in = {"Authorization": f"Bearer {tokens['token']}"}
+    assert (await async_client.get(API, headers=signed_in)).status_code == 200
+
+    # The media token opens videos and nothing else
+    media = {"token": tokens["media_token"]}
+    assert (await async_client.get("/api/v1/production/jobs/999999/stream", params=media)).status_code == 404
+    assert (await async_client.get(API, params=media)).status_code == 401
+    assert (await async_client.get(API, headers={"Authorization": f"Bearer {media['token']}"})).status_code == 401
+
+    due = "/api/v1/distribution/publish-due"
+    assert (await async_client.post(due)).status_code == 401
+    assert (await async_client.post(due, headers={"X-Cron-Secret": "cron-secret"})).status_code == 200
+    assert (await async_client.post(due, headers=signed_in)).status_code == 200
+
+    # Nobody else can attach their account through the public callback
+    callback = await async_client.get(
+        "/api/v1/distribution/oauth/callback", params={"code": "mock_auth_code_1", "state": "made-up"}
+    )
+    assert "expired_login" in callback.headers["location"]
+
+    monkeypatch.setattr(settings, "OWNER_PASSWORD", "a different password")
+    assert (await async_client.get(API, headers=signed_in)).status_code == 401
+
+
+async def test_production_without_a_password_is_closed(async_client, monkeypatch):
+    monkeypatch.setattr(auth.settings, "OWNER_PASSWORD", "")
+    monkeypatch.setenv("APP_ENV", "production")
+    assert (await async_client.get(API)).status_code == 503
+    assert (await async_client.post("/api/v1/auth/login", json={"password": ""})).status_code == 503
+
+
+async def test_expired_token_is_rejected():
+    assert auth.read_token(auth.create_token("session", -1)) is None
+    assert auth.read_token(auth.create_token("session", 60)) == "session"
+
+
+async def test_instagram_errors_reach_the_owner():
+    with pytest.raises(PublishError, match="bad video"):
+        InstagramClient._json(httpx.Response(400, json={"error": {"message": "bad video"}}), "upload")

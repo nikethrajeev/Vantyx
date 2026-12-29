@@ -34,13 +34,15 @@ import {
   AnalyticsCollectionJob,
   FeedbackStatus,
 } from '@/types';
+import { authHeaders, signOut, withMediaToken } from '@/lib/auth';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = {
     'Accept': 'application/json',
     'Content-Type': 'application/json',
+    ...authHeaders(),
     ...options.headers,
   };
 
@@ -50,6 +52,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   });
 
   if (!response.ok) {
+    // A wrong password is also a 401, but there is no session to end then
+    if (response.status === 401 && !path.endsWith('/auth/login')) signOut();
     let errorDetail = `HTTP ${response.status}`;
     try {
       const errorJson = await response.json();
@@ -73,7 +77,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 // ---------------- System Health ----------------
 
-export async function checkBackendLiveness(timeoutMs = 4000): Promise<HealthResponse> {
+export async function checkBackendLiveness(timeoutMs = 25000): Promise<HealthResponse> {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -83,7 +87,7 @@ export async function checkBackendLiveness(timeoutMs = 4000): Promise<HealthResp
   }
 }
 
-export async function checkBackendReadiness(timeoutMs = 4000): Promise<ReadinessResponse> {
+export async function checkBackendReadiness(timeoutMs = 25000): Promise<ReadinessResponse> {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -225,11 +229,16 @@ export async function fetchVideoSources(creatorId?: number, eligibleOnly = false
   return await request<VideoSource[]>(url);
 }
 
-export async function submitBatchIntake(urls: string[], notes?: string, autoProcess = true): Promise<BatchIntakeResponse> {
+export async function submitBatchIntake(
+  urls: string[],
+  notes?: string,
+  autoProcess = true,
+  channelIds: number[] = []
+): Promise<BatchIntakeResponse> {
   const url = `/api/v1/discovery/sources/batch${autoProcess ? '?auto_process=true' : ''}`;
   return await request<BatchIntakeResponse>(url, {
     method: 'POST',
-    body: JSON.stringify({ urls, notes }),
+    body: JSON.stringify({ urls, notes, channel_ids: channelIds }),
   });
 }
 
@@ -266,6 +275,7 @@ export async function uploadSourceMedia(sourceId: number, file: File): Promise<V
     {
       method: 'POST',
       headers: {
+        ...authHeaders(),
         'Content-Type': file.type || 'application/octet-stream',
         'X-Filename': file.name,
       },
@@ -423,15 +433,15 @@ export async function getRenderJob(jobId: number): Promise<RenderJob> {
 }
 
 export function getRenderStreamUrl(jobId: number): string {
-  return `${API_BASE_URL}/api/v1/production/jobs/${jobId}/stream`;
+  return withMediaToken(`${API_BASE_URL}/api/v1/production/jobs/${jobId}/stream`);
 }
 
 export function getRenderThumbnailUrl(jobId: number): string {
-  return `${API_BASE_URL}/api/v1/production/jobs/${jobId}/thumbnail`;
+  return withMediaToken(`${API_BASE_URL}/api/v1/production/jobs/${jobId}/thumbnail`);
 }
 
 export function getRenderDownloadUrl(jobId: number): string {
-  return `${API_BASE_URL}/api/v1/production/jobs/${jobId}/download`;
+  return withMediaToken(`${API_BASE_URL}/api/v1/production/jobs/${jobId}/download`);
 }
 
 // ---------------- Distribution & Publishing API ----------------

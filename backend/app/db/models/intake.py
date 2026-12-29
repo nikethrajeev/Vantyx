@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import List, Optional
-from sqlalchemy import ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
@@ -25,6 +25,7 @@ class IntakeBatch(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(
         String(32), default="received", index=True, nullable=False
     )  # received | validating | completed | partially_completed | failed
+    channel_ids: Mapped[Optional[List[int]]] = mapped_column(JSON, nullable=True)  # where finished videos go
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     creator: Mapped[Optional["Creator"]] = relationship("Creator", lazy="selectin")

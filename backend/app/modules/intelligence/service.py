@@ -222,17 +222,23 @@ class GeminiAIProvider(AIProviderInterface):
             "speech_transcript (string or null), action_intensity (0.0 to 1.0), excitement_score (0.0 to 1.0), tags (list of strings)."
         )
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={self.api_key}"
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        headers = {
+            "x-goog-api-key": self.api_key.strip(),
+            "Content-Type": "application/json",
+        }
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"response_mime_type": "application/json"},
         }
 
+        max_duration = float(source.duration_seconds) if source.duration_seconds and source.duration_seconds > 0 else 600.0
+
         for attempt in range(max_retries):
             try:
                 logger.info(f"Invoking Gemini video intelligence for {source.title} (attempt {attempt + 1}/{max_retries})")
                 async with httpx.AsyncClient(timeout=30.0) as client:
-                    resp = await client.post(url, json=payload)
+                    resp = await client.post(url, headers=headers, json=payload)
 
                     if resp.status_code == 200:
                         data = resp.json()
@@ -247,20 +253,27 @@ class GeminiAIProvider(AIProviderInterface):
                         if raw_scenes and isinstance(raw_scenes, list):
                             scenes = []
                             for item in raw_scenes:
+                                start_t = max(0.0, float(item.get("start_time", 0.0)))
+                                end_t = min(float(item.get("end_time", start_t + 26.0)), max_duration)
+                                if end_t <= start_t:
+                                    continue
+                                action_score = min(1.0, max(0.0, float(item.get("action_intensity", 0.7))))
+                                excite_score = min(1.0, max(0.0, float(item.get("excitement_score", 0.7))))
                                 scenes.append({
-                                    "start_time": float(item.get("start_time", 0.0)),
-                                    "end_time": min(float(item.get("end_time", 30.0)), source.duration_seconds),
+                                    "start_time": round(start_t, 2),
+                                    "end_time": round(end_t, 2),
                                     "scene_label": str(item.get("scene_label", "Gameplay Sequence")),
                                     "description": str(item.get("description", "")),
                                     "speech_transcript": item.get("speech_transcript"),
-                                    "action_intensity": float(item.get("action_intensity", 0.7)),
-                                    "excitement_score": float(item.get("excitement_score", 0.7)),
+                                    "action_intensity": action_score,
+                                    "excitement_score": excite_score,
                                     "tags": list(item.get("tags", ["gta6"])),
                                     "provider_used": "gemini",
                                 })
-                            self.last_used_provider = "gemini"
-                            logger.info(f"Gemini successfully extracted {len(scenes)} scenes for {source.title}")
-                            return scenes
+                            if scenes:
+                                self.last_used_provider = "gemini"
+                                logger.info(f"Gemini successfully extracted {len(scenes)} scenes for {source.title}")
+                                return scenes
                     elif resp.status_code in (429, 503):
                         backoff = 2 ** attempt
                         logger.warning(f"Gemini rate limited (HTTP {resp.status_code}). Backing off for {backoff}s...")
@@ -461,10 +474,14 @@ class IntelligenceService:
                 db.add(scene)
 
             final_provider = getattr(provider_instance, "last_used_provider", active_provider_name)
+            ai_is_active = final_provider == "gemini"
             job.provider = final_provider
             job.status = "completed"
             job.raw_result = {
                 "provider_used": final_provider,
+                "ai_active": ai_is_active,
+                "ai_model": "gemini-2.5-flash" if ai_is_active else None,
+                "fallback_used": not ai_is_active,
                 "detection_method": "ffmpeg_visual_cuts" if (scene_cuts and len(scene_cuts) > 0) else "duration_partitioning",
                 "visual_cuts_detected": len(scene_cuts),
                 "cut_timestamps": scene_cuts,
@@ -476,7 +493,7 @@ class IntelligenceService:
                     "audio_stream_found": has_audio_stream,
                     "audio_profile": track_audio_metrics.get("audio_profile", "no_audio") if track_audio_metrics else "media_unavailable",
                     "speech_transcription": False,
-                    "gameplay_event_recognition": False,
+                    "gameplay_event_recognition": ai_is_active,
                     "moment_scoring": True,
                 },
                 "scene_count": len(scene_data_list),

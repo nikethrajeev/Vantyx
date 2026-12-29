@@ -1,0 +1,190 @@
+"""Channel management and per-channel publishing queue."""
+
+from typing import List, Optional
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import RedirectResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.logging import logger
+from app.db.models.channel import Channel
+from app.db.models.distribution import PublishSchedule
+from app.db.models.production import RenderJob
+from app.db.session import get_db
+from app.modules.channels.publishers import PublishError
+from app.modules.channels.service import AWAITING, ChannelService
+from app.modules.distribution.service import PublishingEligibilityError
+from app.schemas.channels import (
+    ChannelCreate,
+    ChannelResponse,
+    ChannelUpdate,
+    QueueItem,
+    QueueItemUpdate,
+    ScheduleRequest,
+)
+
+router = APIRouter(prefix="/channels", tags=["Channels"])
+
+
+def _channel(channel: Channel) -> ChannelResponse:
+    response = ChannelResponse.model_validate(channel)
+    response.is_mock = ChannelService.is_mock(channel)
+    return response
+
+
+def _item(schedule: PublishSchedule, channel: Channel) -> QueueItem:
+    return QueueItem(
+        id=schedule.id,
+        channel_id=channel.id,
+        channel_name=channel.name,
+        platform=channel.platform,
+        render_job_id=schedule.render_job_id,
+        title=schedule.title,
+        description=schedule.description,
+        scheduled_time=schedule.scheduled_time,
+        status=schedule.status,
+        publish_url=schedule.publish_url,
+        error_message=schedule.error_message,
+        is_mock=schedule.is_mock,
+    )
+
+
+async def _get(db: AsyncSession, channel_id: int) -> Channel:
+    channel = await db.get(Channel, channel_id)
+    if not channel:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found")
+    return channel
+
+
+async def _get_schedule(db: AsyncSession, schedule_id: int) -> PublishSchedule:
+    schedule = await db.get(PublishSchedule, schedule_id)
+    if not schedule or not schedule.channel_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Queued video not found")
+    return schedule
+
+
+def back_to_dashboard(**params: str) -> RedirectResponse:
+    url = f"{settings.FRONTEND_URL.rstrip('/')}/channels?{urlencode(params)}"
+    return RedirectResponse(url=url, status_code=status.HTTP_302_FOUND)
+
+
+@router.get("", response_model=List[ChannelResponse])
+async def list_channels(db: AsyncSession = Depends(get_db)):
+    return [_channel(c) for c in await ChannelService.list(db)]
+
+
+@router.post("", response_model=ChannelResponse, status_code=status.HTTP_201_CREATED)
+async def create_channel(data: ChannelCreate, db: AsyncSession = Depends(get_db)):
+    channel = Channel(**data.model_dump())
+    db.add(channel)
+    await db.commit()
+    await db.refresh(channel)
+    return _channel(channel)
+
+
+@router.get("/instagram/callback")
+async def instagram_callback(
+    code: Optional[str] = Query(None),
+    state: Optional[str] = Query(None),
+    error: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    channel = await ChannelService.channel_from_state(db, state, "instagram")
+    if not channel:
+        return back_to_dashboard(error="That sign-in link expired. Press Connect again.")
+    if error or not code:
+        return back_to_dashboard(error="Instagram sign-in was cancelled.")
+    try:
+        await ChannelService.attach_instagram(db, channel, code)
+    except (PublishError, ValueError) as exc:
+        await db.rollback()
+        return back_to_dashboard(error=str(exc))
+    except Exception as exc:
+        await db.rollback()
+        logger.error(f"[Channels] Instagram connection failed: {type(exc).__name__}")
+        return back_to_dashboard(error="Could not connect to Instagram. Try again.")
+    return back_to_dashboard(connected=channel.name)
+
+
+@router.get("/queue", response_model=List[QueueItem])
+async def get_queue(limit: int = Query(100, ge=1, le=300), db: AsyncSession = Depends(get_db)):
+    return [_item(s, c) for s, c in await ChannelService.queue(db, limit)]
+
+
+@router.post("/queue", response_model=List[QueueItem], status_code=status.HTTP_201_CREATED)
+async def add_to_queue(data: ScheduleRequest, db: AsyncSession = Depends(get_db)):
+    job = await db.get(RenderJob, data.render_job_id)
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found")
+    try:
+        ids = await ChannelService.validate_ids(db, data.channel_ids)
+        created = await ChannelService.schedule_render(db, job, ids)
+    except (PublishingEligibilityError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return [_item(s, await _get(db, s.channel_id)) for s in created]
+
+
+@router.patch("/queue/{schedule_id}", response_model=QueueItem)
+async def rename(schedule_id: int, data: QueueItemUpdate, db: AsyncSession = Depends(get_db)):
+    schedule = await _get_schedule(db, schedule_id)
+    if schedule.status not in (AWAITING, "scheduled", "failed"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"This video is already {schedule.status}.")
+    schedule.title = data.title.strip() or schedule.title
+    await db.commit()
+    await db.refresh(schedule)
+    return _item(schedule, await _get(db, schedule.channel_id))
+
+
+@router.post("/queue/{schedule_id}/approve", response_model=QueueItem)
+async def approve(schedule_id: int, db: AsyncSession = Depends(get_db)):
+    schedule = await _get_schedule(db, schedule_id)
+    try:
+        schedule = await ChannelService.approve(db, schedule)
+    except (PublishingEligibilityError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return _item(schedule, await _get(db, schedule.channel_id))
+
+
+@router.post("/queue/{schedule_id}/reject", response_model=QueueItem)
+async def reject(schedule_id: int, db: AsyncSession = Depends(get_db)):
+    schedule = await _get_schedule(db, schedule_id)
+    if schedule.status not in (AWAITING, "scheduled", "failed"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"This video is already {schedule.status}.")
+    schedule.status = "cancelled"
+    await db.commit()
+    await db.refresh(schedule)
+    return _item(schedule, await _get(db, schedule.channel_id))
+
+
+@router.patch("/{channel_id}", response_model=ChannelResponse)
+async def update_channel(channel_id: int, data: ChannelUpdate, db: AsyncSession = Depends(get_db)):
+    channel = await _get(db, channel_id)
+    for field, value in data.model_dump(exclude_unset=True).items():
+        if value is not None or field == "hashtags":
+            setattr(channel, field, value)
+    await db.commit()
+    await db.refresh(channel)
+    return _channel(channel)
+
+
+@router.delete("/{channel_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_channel(channel_id: int, db: AsyncSession = Depends(get_db)):
+    await ChannelService.delete(db, await _get(db, channel_id))
+
+
+@router.post("/{channel_id}/connect")
+async def connect_channel(channel_id: int, db: AsyncSession = Depends(get_db)):
+    try:
+        return {"auth_url": ChannelService.connect_url(await _get(db, channel_id))}
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@router.post("/{channel_id}/disconnect", response_model=ChannelResponse)
+async def disconnect_channel(channel_id: int, db: AsyncSession = Depends(get_db)):
+    channel = await _get(db, channel_id)
+    await ChannelService.disconnect(db, channel)
+    await db.refresh(channel)
+    return _channel(channel)

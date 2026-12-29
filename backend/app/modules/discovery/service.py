@@ -518,6 +518,11 @@ class DiscoveryService:
                 if creator_tier in ("authorized_partner", "own_content", "public_creative_commons"):
                     creator_authorization_valid = True
 
+        channel_ids = None
+        if data.channel_ids:
+            from app.modules.channels.service import ChannelService
+            channel_ids = await ChannelService.validate_ids(db, data.channel_ids)
+
         # 2. Initialize IntakeBatch record
         batch_uid = uuid.uuid4().hex[:6]
         timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
@@ -531,6 +536,7 @@ class DiscoveryService:
             total_duplicates=0,
             total_rejected=0,
             status="validating",
+            channel_ids=channel_ids,
             notes=data.notes,
         )
         db.add(batch)

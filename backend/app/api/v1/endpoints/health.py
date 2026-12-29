@@ -19,6 +19,14 @@ from app.schemas.health import ComponentHealth, HealthResponse, ReadinessRespons
 router = APIRouter()
 
 
+def _get_execution_mode_label() -> str:
+    if settings.is_github_actions_execution:
+        return "DISTRIBUTED GITHUB_ACTIONS"
+    if settings.is_local_task_execution:
+        return "LOCAL IN-PROCESS"
+    return "DISTRIBUTED CELERY"
+
+
 @router.get(
     "/health",
     response_model=HealthResponse,
@@ -28,13 +36,12 @@ router = APIRouter()
 )
 async def liveness_probe() -> HealthResponse:
     """Check basic API liveness."""
-    mode_str = "LOCAL IN-PROCESS" if settings.is_local_task_execution else "DISTRIBUTED CELERY"
     return HealthResponse(
         status="ok",
         app=settings.PROJECT_NAME,
         version="0.1.0",
         environment=settings.ENVIRONMENT,
-        execution_mode=mode_str,
+        execution_mode=_get_execution_mode_label(),
         timestamp=datetime.now(timezone.utc),
     )
 
@@ -107,14 +114,20 @@ async def readiness_probe() -> ReadinessResponse:
     )
 
     # 4. YouTube OAuth Integration Status
-    oauth_configured = bool(settings.YOUTUBE_CLIENT_ID and settings.YOUTUBE_CLIENT_SECRET)
-    oauth_msg = (
-        "OAuth credentials configured (Client ID active)"
-        if oauth_configured
-        else "OAuth credentials missing (Mock publishing active for offline validation)"
-    )
+    from app.modules.distribution.service import DistributionService
+    oauth_client_id, oauth_client_secret, _ = DistributionService.get_oauth_client_config()
+    oauth_configured = bool(oauth_client_id and oauth_client_secret)
+    if oauth_configured and not settings.MOCK_YOUTUBE_PUBLISHING:
+        oauth_status = "healthy"
+        oauth_msg = "OAuth credentials configured (Live YouTube publishing enabled)"
+    elif oauth_configured and settings.MOCK_YOUTUBE_PUBLISHING:
+        oauth_status = "mock_mode"
+        oauth_msg = "OAuth credentials configured, but MOCK_YOUTUBE_PUBLISHING=true (safe mock mode active)"
+    else:
+        oauth_status = "mock_mode"
+        oauth_msg = "OAuth credentials missing (set YOUTUBE_CLIENT_ID & YOUTUBE_CLIENT_SECRET; mock publishing active)"
     oauth_health = ComponentHealth(
-        status="healthy" if oauth_configured else "mock_mode",
+        status=oauth_status,
         message=oauth_msg,
         latency_ms=None,
     )
@@ -131,18 +144,33 @@ async def readiness_probe() -> ReadinessResponse:
         latency_ms=None,
     )
 
-    # 6. Storage & Disk Capacity
+    # 6. Persistent Storage & Disk Capacity
     try:
-        data_dir = os.path.abspath(settings.DATA_DIR)
-        os.makedirs(data_dir, exist_ok=True)
-        total, used, free = shutil.disk_usage(data_dir)
-        free_gb = round(free / (1024**3), 2)
-        is_disk_ok = free_gb > 1.0  # Require > 1 GB free space for video rendering
-        storage_health = ComponentHealth(
-            status="healthy" if is_disk_ok else "degraded",
-            message=f"Storage path {data_dir}: {free_gb} GB free",
-            latency_ms=None,
-        )
+        from app.modules.storage.persistent_storage import PersistentStorageService
+        storage_info = PersistentStorageService.get_storage_status()
+        if storage_info["is_persistent"]:
+            storage_health = ComponentHealth(
+                status="healthy",
+                message=storage_info["message"],
+                latency_ms=None,
+            )
+        elif settings.is_production:
+            storage_health = ComponentHealth(
+                status="ephemeral_local",
+                message=storage_info["message"],
+                latency_ms=None,
+            )
+        else:
+            data_dir = os.path.abspath(settings.DATA_DIR)
+            os.makedirs(data_dir, exist_ok=True)
+            total, used, free = shutil.disk_usage(data_dir)
+            free_gb = round(free / (1024**3), 2)
+            is_disk_ok = free_gb > 1.0  # Require > 1 GB free space for video rendering
+            storage_health = ComponentHealth(
+                status="healthy" if is_disk_ok else "degraded",
+                message=f"Storage path {data_dir}: {free_gb} GB free",
+                latency_ms=None,
+            )
     except Exception as exc:
         storage_health = ComponentHealth(
             status="degraded",
@@ -151,12 +179,7 @@ async def readiness_probe() -> ReadinessResponse:
         )
 
     # Compute overall readiness
-    if settings.is_github_actions_execution:
-        mode_str = "DISTRIBUTED GITHUB_ACTIONS"
-    elif settings.is_local_task_execution:
-        mode_str = "LOCAL IN-PROCESS"
-    else:
-        mode_str = "DISTRIBUTED CELERY"
+    mode_str = _get_execution_mode_label()
 
     if settings.is_github_actions_execution:
         critical_healthy = is_db_connected and storage_health.status == "healthy" and worker_health.status == "healthy"

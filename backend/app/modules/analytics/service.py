@@ -75,7 +75,7 @@ class AnalyticsService:
             # 2. Query all published videos with youtube_video_id
             schedules_stmt = (
                 select(PublishSchedule)
-                .where(PublishSchedule.youtube_video_id.isnot(None))
+                .where(PublishSchedule.youtube_video_id.isnot(None), PublishSchedule.platform == "youtube")
                 .order_by(PublishSchedule.scheduled_time.desc())
             )
             schedules = list((await db.execute(schedules_stmt)).scalars().all())
@@ -677,6 +677,7 @@ class AnalyticsService:
                 "hook_multipliers": {},
                 "max_impact": cls.max_impact,
                 "min_sample_size": cls.min_sample_size,
+                "active_profiles_count": 0,
             }
 
         # Query performance profiles

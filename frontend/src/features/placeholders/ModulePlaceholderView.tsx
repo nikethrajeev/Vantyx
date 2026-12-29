@@ -27,6 +27,12 @@ const MODULE_DETAILS: Record<
     description: 'Unified 9:16 Shorts gallery, video player, and file downloads.',
     plannedResponsibilities: ['Playback streaming', 'MP4 download', 'Output verification'],
   },
+  channels: {
+    name: 'Channels',
+    milestone: 'Milestone 12',
+    description: 'YouTube and Instagram channels, approvals and posting times.',
+    plannedResponsibilities: [],
+  },
   overview: {
     name: 'Overview',
     milestone: 'Milestone 01',

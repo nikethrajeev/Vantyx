@@ -536,7 +536,7 @@ class OrchestrationService:
             # 1. Check if candidate or job is already scheduled
             sched_check = select(PublishSchedule).where(
                 PublishSchedule.candidate_id == job.candidate_id,
-                PublishSchedule.status.in_(["scheduled", "published"]),
+                PublishSchedule.status.in_(["awaiting_approval", "scheduled", "publishing", "published"]),
             )
             if (await db.execute(sched_check)).scalars().first():
                 continue

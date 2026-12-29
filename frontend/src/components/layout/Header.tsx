@@ -20,6 +20,10 @@ const SECTION_TITLES: Record<NavigationSection, { title: string; subtitle: strin
     title: 'Unified Outputs Studio',
     subtitle: 'Inspect, play, and download verified 9:16 vertical Shorts',
   },
+  channels: {
+    title: 'Channels',
+    subtitle: 'Your YouTube and Instagram channels, and the videos waiting to be posted',
+  },
   overview: {
     title: 'Platform Foundation',
     subtitle: 'System core status and architectural verification',

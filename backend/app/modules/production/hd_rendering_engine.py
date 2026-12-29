@@ -70,6 +70,7 @@ class HDRenderConfig:
     loudnorm_tp: float = -1.5
     loudnorm_lra: float = 11.0
     has_burned_subtitles: bool = False
+    subtitle_file: Optional[str] = None  # ASS file burned over the finished frame
 
     @property
     def target_dimensions(self) -> Tuple[int, int]:
@@ -238,8 +239,11 @@ class HDRenderingEngine:
             lanczos_flags=cfg.lanczos_flags,
             sharpen_filter=cfg.sharpen_filter,
             input_label="0:v",
-            output_label="v",
+            output_label="framed" if cfg.subtitle_file else "v",
         )
+        if cfg.subtitle_file:
+            # Bare filename: FFmpeg runs in its folder, which avoids escaping Windows paths
+            video_fg += f";[framed]ass={Path(cfg.subtitle_file).name}[v]"
 
         # Build audio filtergraph
         audio_fg = cls.build_audio_filtergraph(
@@ -340,7 +344,7 @@ class HDRenderingEngine:
         out_p.parent.mkdir(parents=True, exist_ok=True)
 
         cmd = cls.build_ffmpeg_render_command(
-            input_path=input_path,
+            input_path=os.path.abspath(input_path) if input_path else input_path,
             output_path=str(out_p),
             start_time=start_time,
             end_time=end_time,
@@ -358,6 +362,7 @@ class HDRenderingEngine:
                 capture_output=True,
                 text=True,
                 timeout=timeout_seconds,
+                cwd=str(Path(cfg.subtitle_file).parent) if cfg.subtitle_file else None,
             )
             render_elapsed = round(time.time() - t_start, 2)
 

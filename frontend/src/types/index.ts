@@ -2,6 +2,7 @@ export type NavigationSection =
   | 'url_workspace'
   | 'overview'
   | 'outputs'
+  | 'channels'
   | 'discovery'
   | 'intelligence'
   | 'selection'

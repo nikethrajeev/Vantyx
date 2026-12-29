@@ -37,13 +37,23 @@ async def get_automation_status(db: AsyncSession = Depends(get_db)):
     except Exception:
         pass
 
+    if settings.is_github_actions_execution:
+        mode_label = "github_actions"
+        worker_count = 1 if (settings.GITHUB_REPOSITORY and settings.GITHUB_WORKFLOW_PAT) else 0
+    elif eager_mode:
+        mode_label = "eager"
+        worker_count = 1
+    else:
+        mode_label = "distributed"
+        worker_count = 1 if is_redis_available else 0
+
     return AutomationStatusResponse(
         automation_enabled=settings.ORCHESTRATION_ENABLED,
         daily_run_time_ist=settings.DAILY_PIPELINE_RUN_TIME,
         timezone=settings.TIMEZONE,
-        celery_mode="eager" if eager_mode else "distributed",
+        celery_mode=mode_label,
         redis_connected=is_redis_available,
-        active_worker_count=1 if (is_redis_available or eager_mode) else 0,
+        active_worker_count=worker_count,
         max_concurrent_renders=settings.MAX_CONCURRENT_RENDERS,
         current_workflow_id=current_wf.run_id if current_wf else None,
         today_plan_status=plan.status,

@@ -163,6 +163,20 @@ async def init_db() -> None:
                     await conn.execute(text(f"ALTER TABLE render_jobs ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
         except Exception as exc:
             logger.debug(f"render_jobs storage columns migration note: {exc}")
+
+        # Columns for multi-channel publishing (the channels table itself comes from create_all)
+        channel_cols = [
+            ("publish_schedules", "channel_id", "INTEGER REFERENCES channels(id) ON DELETE SET NULL"),
+            ("publish_schedules", "platform", "VARCHAR(16) DEFAULT 'youtube' NOT NULL"),
+            ("intake_batches", "channel_ids", "JSON"),
+        ]
+        for table, col_name, col_def in channel_cols:
+            if "sqlite" in settings.async_database_url:
+                res = await conn.execute(text(f"PRAGMA table_info({table})"))
+                if col_name not in [r[1] for r in res.fetchall()]:
+                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
+            else:
+                await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
     logger.info("Database schema verified and active")
 
 

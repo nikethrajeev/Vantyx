@@ -85,6 +85,21 @@ async def test_performance_intelligence_insights_endpoint(async_client: AsyncCli
 
 
 @pytest.mark.asyncio
+async def test_feedback_status_when_disabled_returns_200(async_client: AsyncClient):
+    """Verify GET /api/v1/analytics/feedback/status succeeds with 200 when feedback is disabled (default)."""
+    # Ensure disabled
+    await async_client.patch(
+        "/api/v1/analytics/feedback/config",
+        json={"feedback_enabled": False},
+    )
+    res = await async_client.get("/api/v1/analytics/feedback/status")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["feedback_enabled"] is False
+    assert data["active_profiles_count"] == 0
+
+
+@pytest.mark.asyncio
 async def test_feedback_engine_configuration_and_status(async_client: AsyncClient):
     """Verify toggling feedback engine and updating max_impact parameter."""
     # 1. Update config

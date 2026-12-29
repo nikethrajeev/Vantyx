@@ -163,7 +163,7 @@ class DistributionService:
             cls._oauth_states.pop(state, None)
 
         # Check if code is a simulated test code
-        is_mock_code = code.startswith("mock_auth_code_") or code.startswith("test_code_")
+        is_mock_code = not settings.is_production and code.startswith(("mock_auth_code_", "test_code_"))
         
         if is_mock_code:
             # Deterministic test mode
@@ -401,6 +401,7 @@ class DistributionService:
         db: AsyncSession,
         candidate_id: int,
         render_job_id: int,
+        channel_id: Optional[int] = None,
     ) -> Tuple[CandidateClip, RenderJob, VideoSource]:
         """Perform non-negotiable legal, technical, and quality validation before scheduling/publishing.
         
@@ -421,11 +422,14 @@ class DistributionService:
                 f"Render job is in status '{render_job.status}'. Video must be completed before scheduling."
             )
 
-        # 3. File existence & readability check
-        if not render_job.output_file_path or not os.path.exists(render_job.output_file_path):
+        # 3. File existence & readability check (local disk or persistent cloud storage)
+        has_cloud_artifact = bool(getattr(render_job, "storage_key", None))
+        has_local_artifact = bool(render_job.output_file_path and os.path.exists(render_job.output_file_path))
+
+        if not has_local_artifact and not has_cloud_artifact:
             raise PublishingEligibilityError("Rendered MP4 file does not exist on disk.")
 
-        if os.path.getsize(render_job.output_file_path) < 1000:
+        if has_local_artifact and os.path.getsize(render_job.output_file_path) < 1000:
             raise PublishingEligibilityError("Rendered video file is truncated or unreadable.")
 
         # 4. Strict Synthetic Media Gate
@@ -472,8 +476,10 @@ class DistributionService:
         # 7. Prevent Duplicate Scheduling
         dup_stmt = select(PublishSchedule).where(
             PublishSchedule.candidate_id == candidate_id,
-            PublishSchedule.status.in_(["scheduled", "publishing", "published"]),
+            PublishSchedule.status.in_(["awaiting_approval", "scheduled", "publishing", "published"]),
         )
+        if channel_id is not None:  # the same video may go to several channels, once each
+            dup_stmt = dup_stmt.where(PublishSchedule.channel_id == channel_id)
         existing_schedule = (await db.execute(dup_stmt)).scalars().first()
         if existing_schedule:
             raise PublishingEligibilityError(
@@ -554,7 +560,7 @@ class DistributionService:
         # Query all schedules for this date
         stmt = (
             select(PublishSchedule)
-            .where(PublishSchedule.status != "cancelled")
+            .where(PublishSchedule.status != "cancelled", PublishSchedule.channel_id.is_(None))
             .order_by(PublishSchedule.scheduled_time.asc())
         )
         all_schedules = list((await db.execute(stmt)).scalars().all())
@@ -633,6 +639,7 @@ class DistributionService:
             title = request.title[:100]
 
         # 5. Persist Schedule
+        oauth_client_id, _, _ = cls.get_oauth_client_config()
         schedule = PublishSchedule(
             candidate_id=candidate.id,
             render_job_id=render_job.id,
@@ -645,7 +652,7 @@ class DistributionService:
             tags=tags,
             privacy_status="private",  # private with publishAt for YouTube scheduled releases
             status="scheduled",
-            is_mock=settings.MOCK_YOUTUBE_PUBLISHING or not bool(settings.YOUTUBE_CLIENT_ID),
+            is_mock=settings.MOCK_YOUTUBE_PUBLISHING or not bool(oauth_client_id),
         )
         db.add(schedule)
         await db.commit()
@@ -662,6 +669,7 @@ class DistributionService:
         db: AsyncSession,
         render_jobs: List[RenderJob],
         target_date: Optional[str] = None,
+        channel_ids: Optional[List[int]] = None,
     ) -> List[PublishSchedule]:
         """Automatically assign completed render jobs to available daily publishing slots.
         
@@ -674,6 +682,22 @@ class DistributionService:
         - Fault-tolerant: low-quality or ineligible renders are safely rejected without blocking.
         """
         if not render_jobs:
+            return []
+
+        from app.db.models.channel import Channel
+        from app.modules.channels.service import ChannelService
+
+        if channel_ids:
+            created: List[PublishSchedule] = []
+            for job in render_jobs:
+                for channel_id in channel_ids:  # one channel's problem must not block the others
+                    try:
+                        created += await ChannelService.schedule_render(db, job, [channel_id])
+                    except PublishingEligibilityError as exc:
+                        logger.warning(f"[Channels] Video #{job.id} not queued on channel #{channel_id}: {exc}")
+            return created
+        if (await db.execute(select(Channel.id).limit(1))).first():
+            logger.info("[Channels] No channel was chosen, so the finished videos were not queued.")
             return []
 
         from datetime import timedelta
@@ -704,6 +728,7 @@ class DistributionService:
         # Find existing occupied slots in PublishSchedule table as well
         existing_schedules_stmt = select(PublishSchedule).where(
             PublishSchedule.status.in_(["scheduled", "publishing", "published"]),
+            PublishSchedule.channel_id.is_(None),
         )
         existing_schedules = list((await db.execute(existing_schedules_stmt)).scalars().all())
         occupied_slots_by_date: Dict[str, Set[str]] = {}
@@ -853,6 +878,10 @@ class DistributionService:
         if not schedule:
             raise ValueError(f"Schedule #{schedule_id} not found.")
 
+        if schedule.channel_id is not None:
+            from app.modules.channels.service import ChannelService
+            return await ChannelService.publish(db, schedule, force_mock=force_mock)
+
         if schedule.status in ("published", "publishing"):
             raise ValueError(f"Schedule #{schedule_id} is already in state '{schedule.status}'.")
 
@@ -911,6 +940,16 @@ class DistributionService:
             is_mock = False
         else:
             is_mock = force_mock or settings.MOCK_YOUTUBE_PUBLISHING or not account
+
+        if not is_mock and account and settings.PRIMARY_CHANNEL_ID:
+            if account.channel_id != settings.PRIMARY_CHANNEL_ID:
+                schedule.status = "failed"
+                schedule.error_message = (
+                    f"Channel safety lock: connected channel '{account.channel_id}' does not match "
+                    f"configured target channel '{settings.PRIMARY_CHANNEL_ID}' ({settings.PRIMARY_CHANNEL_NAME})."
+                )
+                await db.commit()
+                raise PublishingEligibilityError(schedule.error_message)
 
         try:
             if is_mock:

@@ -22,6 +22,7 @@ import {
   linkSourceLocalMedia,
   uploadSourceMedia,
 } from '@/lib/api';
+import { ChannelPicker } from '@/features/channels/ChannelPicker';
 import { BatchIntakeResponse, BatchItemResponse, NavigationSection } from '@/types';
 
 interface UrlWorkspaceViewProps {
@@ -34,6 +35,7 @@ const YOUTUBE_REGEX =
 export const UrlWorkspaceView: React.FC<UrlWorkspaceViewProps> = ({ onNavigate }) => {
   const [urlInput, setUrlInput] = useState<string>('');
   const [batchNotes, setBatchNotes] = useState<string>('');
+  const [channelIds, setChannelIds] = useState<number[]>([]);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [batches, setBatches] = useState<BatchIntakeResponse[]>([]);
@@ -148,7 +150,7 @@ export const UrlWorkspaceView: React.FC<UrlWorkspaceViewProps> = ({ onNavigate }
     setIsSubmitting(true);
     setStatusMessage(null);
     try {
-      const res = await submitBatchIntake(validationStats.validUrls, batchNotes, true);
+      const res = await submitBatchIntake(validationStats.validUrls, batchNotes, true, channelIds);
       setActiveBatch(res);
       setUrlInput('');
       setBatchNotes('');
@@ -446,6 +448,8 @@ https://www.youtube.com/shorts/5v5v5v5v5v5`}
             rows={5}
             className="w-full bg-neutral-950/80 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-neutral-100 placeholder-neutral-600 focus:outline-none focus:border-amber-500/50 focus:ring-1 focus:ring-amber-500/50 font-mono transition-all"
           />
+
+          <ChannelPicker selected={channelIds} onChange={setChannelIds} />
 
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-2">
             <input

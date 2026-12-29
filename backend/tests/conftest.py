@@ -29,6 +29,7 @@ def initialize_test_database():
     test_sync_url = f"sqlite:///{test_db_file.as_posix()}"
     settings.DATABASE_URL = test_db_url
     settings.DATABASE_SYNC_URL = test_sync_url
+    settings.CAPTIONS_ENABLED = False  # never download a speech model during tests
 
     # Reset cached engine singletons so they bind to the test database
     db_session._async_engine = None

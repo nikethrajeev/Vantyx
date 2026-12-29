@@ -1,5 +1,6 @@
 import React from 'react';
 import { Server, Database, ShieldCheck, Layers, Cpu, Cloud, HardDrive } from 'lucide-react';
+import { API_BASE_URL } from '@/lib/api';
 import { ConnectionState, HealthResponse, ReadinessResponse } from '@/types';
 
 interface OverviewViewProps {
@@ -126,7 +127,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </div>
               ) : (
                 <div className="text-xs text-rose-400 font-mono space-y-1">
-                  <p>Backend service not detected at 127.0.0.1:8000</p>
+                  <p>Backend service not detected at {API_BASE_URL || '127.0.0.1:8000'}</p>
                   {errorMessage && <p className="text-[11px] text-vantyx-textMuted">{errorMessage}</p>}
                 </div>
               )}
@@ -191,10 +192,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
                       redisHealth?.status === 'healthy'
                         ? 'border-emerald-500/30 text-emerald-400 bg-emerald-500/10'
+                        : readiness?.execution_mode === 'DISTRIBUTED GITHUB_ACTIONS'
+                        ? 'border-vantyx-border text-vantyx-textMuted bg-vantyx-surface'
                         : 'border-rose-500/30 text-rose-400 bg-rose-500/10'
                     }`}
                   >
-                    {redisHealth?.status === 'healthy' ? 'REDIS ONLINE' : 'REDIS OFFLINE'}
+                    {redisHealth?.status === 'healthy'
+                      ? 'REDIS ONLINE'
+                      : readiness?.execution_mode === 'DISTRIBUTED GITHUB_ACTIONS'
+                      ? 'REDIS NOT REQUIRED'
+                      : 'REDIS OFFLINE'}
                   </span>
                   <span
                     className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
@@ -207,6 +214,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   >
                     {readiness?.execution_mode === 'LOCAL IN-PROCESS' || workerHealth?.status === 'eager_development'
                       ? 'LOCAL IN-PROCESS'
+                      : readiness?.execution_mode === 'DISTRIBUTED GITHUB_ACTIONS'
+                      ? 'GITHUB ACTIONS'
                       : workerHealth?.status === 'healthy'
                       ? 'DISTRIBUTED'
                       : 'STANDBY'}
@@ -228,14 +237,26 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   <span className="text-[11px] truncate max-w-[200px]">{workerHealth?.message || 'Inspecting workers...'}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-vantyx-textMuted">Beat Schedule:</span>
-                  <span>{readiness?.execution_mode === 'LOCAL IN-PROCESS' ? 'In-Process (API / Manual Trigger)' : '06:00 IST (Celery Beat Daemon)'}</span>
+                  <span className="text-vantyx-textMuted">Schedule Dispatch:</span>
+                  <span>
+                    {readiness?.execution_mode === 'DISTRIBUTED GITHUB_ACTIONS'
+                      ? 'GitHub Actions + Webhook Cron'
+                      : readiness?.execution_mode === 'LOCAL IN-PROCESS'
+                      ? 'In-Process (API / Manual Trigger)'
+                      : '06:00 IST (Celery Beat Daemon)'}
+                  </span>
                 </div>
               </div>
             </div>
 
             <div className="mt-4 pt-3 border-t border-vantyx-borderSubtle text-[11px] text-vantyx-textMuted flex items-center justify-between">
-              <span>{readiness?.execution_mode === 'LOCAL IN-PROCESS' ? 'In-Process Task Dispatch' : 'Celery 5.4+ (Distributed Pool)'}</span>
+              <span>
+                {readiness?.execution_mode === 'DISTRIBUTED GITHUB_ACTIONS'
+                  ? 'GitHub Actions Headless Runner'
+                  : readiness?.execution_mode === 'LOCAL IN-PROCESS'
+                  ? 'In-Process Task Dispatch'
+                  : 'Celery 5.4+ (Distributed Pool)'}
+              </span>
               <span>Concurrency: {readiness?.execution_mode === 'LOCAL IN-PROCESS' ? '1 (In-Process)' : '2'}</span>
             </div>
           </div>

@@ -108,7 +108,7 @@ async def test_synthetic_media_full_pipeline_and_safety_gate(async_db_session: A
     probe_cmd = [ffmpeg_exe, "-i", render_job.output_file_path]
     probe_res = subprocess.run(probe_cmd, capture_output=True, text=True)
     stderr_out = probe_res.stderr
-    assert "1080x1920" in stderr_out, f"Expected 1080x1920 resolution in rendered output: {stderr_out}"
+    assert "1440x2560" in stderr_out, f"Expected 1440x2560 resolution in rendered output: {stderr_out}"
     assert "aac" in stderr_out.lower(), "Expected audio stream in rendered output"
 
     # 5. Strict Publishing Safety Gate Enforcement

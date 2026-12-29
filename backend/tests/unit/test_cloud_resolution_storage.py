@@ -19,6 +19,8 @@ from app.modules.media_resolution.media_resolver import (
 from app.modules.storage.persistent_storage import (
     AwsSigV4Client,
     PersistentStorageService,
+    SupabaseStorageClient,
+    _infer_s3_region,
 )
 
 
@@ -123,3 +125,94 @@ def test_aws_sigv4_client_construction():
     sig_key = client._get_signature_key("20261128")
     assert isinstance(sig_key, bytes)
     assert len(sig_key) == 32
+
+
+def test_backblaze_b2_region_inference_and_detection(monkeypatch):
+    """Verify Backblaze B2 S3 endpoint auto-infers region and reports persistent storage."""
+    assert _infer_s3_region("https://s3.us-west-004.backblazeb2.com") == "us-west-004"
+    assert _infer_s3_region("https://s3.eu-central-003.backblazeb2.com") == "eu-central-003"
+    assert _infer_s3_region("https://s3.us-west-004.backblazeb2.com", "us-east-005") == "us-east-005"
+
+    monkeypatch.setattr(settings, "STORAGE_PROVIDER", "b2")
+    monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "https://s3.us-west-004.backblazeb2.com")
+    monkeypatch.setattr(settings, "S3_BUCKET_NAME", "vantyx-private")
+    monkeypatch.setattr(settings, "S3_ACCESS_KEY_ID", "004testkeyid")
+    monkeypatch.setattr(settings, "S3_SECRET_ACCESS_KEY", "K004testsecretkey")
+
+    assert PersistentStorageService.get_active_provider() == "b2"
+    assert PersistentStorageService.is_cloud_storage_configured() is True
+    st = PersistentStorageService.get_storage_status()
+    assert st["is_persistent"] is True
+    assert st["status"] == "healthy"
+    assert st["region"] == "us-west-004"
+    assert "Backblaze B2" in st["message"]
+
+
+def test_supabase_storage_provider_detection(monkeypatch):
+    """Verify Supabase Storage provider detection and client construction (no credit card option)."""
+    monkeypatch.setattr(settings, "STORAGE_PROVIDER", "supabase")
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://abc123.supabase.co")
+    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "eyJ_test_service_role")
+    monkeypatch.setattr(settings, "SUPABASE_STORAGE_BUCKET", "vantyx-renders")
+
+    assert PersistentStorageService.get_active_provider() == "supabase"
+    client = PersistentStorageService._get_client()
+    assert isinstance(client, SupabaseStorageClient)
+    st = PersistentStorageService.get_storage_status()
+    assert st["is_persistent"] is True
+    assert st["active_provider"] == "supabase"
+
+
+def test_production_local_storage_reported_as_ephemeral(monkeypatch):
+    """Verify production with local disk only is truthfully flagged as ephemeral_local."""
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "STORAGE_PROVIDER", "local")
+    monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "")
+    monkeypatch.setattr(settings, "S3_ACCESS_KEY_ID", "")
+    monkeypatch.setattr(settings, "S3_SECRET_ACCESS_KEY", "")
+    monkeypatch.setattr(settings, "R2_ACCOUNT_ID", "")
+    monkeypatch.setattr(settings, "R2_ACCESS_KEY_ID", "")
+    monkeypatch.setattr(settings, "R2_SECRET_ACCESS_KEY", "")
+    monkeypatch.setattr(settings, "SUPABASE_URL", "")
+    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "")
+
+    st = PersistentStorageService.get_storage_status()
+    assert st["is_persistent"] is False
+    assert st["status"] == "ephemeral_local"
+    assert "ephemeral" in st["message"].lower()
+
+
+@pytest.mark.asyncio
+async def test_quarantine_preserves_cloud_persisted_render_jobs(async_db_session: AsyncSession):
+    """Verify Render stateless containers do NOT quarantine completed renders stored in cloud."""
+    from app.modules.production.service import ProductionService
+
+    cloud_job = RenderJob(
+        candidate_id=1,
+        source_id=1,
+        status="completed",
+        progress_pct=100.0,
+        output_file_path="/nonexistent/runner/path/short.mp4",
+        storage_key="renders/2026-12-01/short.mp4",
+        storage_url="https://s3.us-west-004.backblazeb2.com/vantyx-renders/renders/2026-12-01/short.mp4",
+    )
+    local_orphan = RenderJob(
+        candidate_id=1,
+        source_id=1,
+        status="completed",
+        progress_pct=100.0,
+        output_file_path="/nonexistent/local/orphan.mp4",
+        storage_key=None,
+    )
+    async_db_session.add_all([cloud_job, local_orphan])
+    await async_db_session.commit()
+    await async_db_session.refresh(cloud_job)
+    await async_db_session.refresh(local_orphan)
+
+    quarantined = await ProductionService.quarantine_orphaned_jobs(async_db_session)
+    await async_db_session.refresh(cloud_job)
+    await async_db_session.refresh(local_orphan)
+
+    assert quarantined >= 1
+    assert cloud_job.status == "completed"
+    assert local_orphan.status == "failed"

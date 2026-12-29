@@ -19,6 +19,11 @@ class RenderSettingsInput(BaseModel):
         default=True,
         description="Whether to render subtitle text overlay onto the vertical canvas",
     )
+    hook_text: Optional[str] = Field(
+        default=None,
+        max_length=80,
+        description="Bold opening text. Leave empty to use the clip title, or send \"\" for none",
+    )
     resolution: str = Field(
         default="1440x2560",
         description="Target video resolution (720x1280 | 1080x1920 | 1440x2560 | 2160x3840)",
@@ -58,6 +63,9 @@ class RenderJobResponse(RenderJobBase):
     progress_pct: float
     output_file_path: Optional[str] = None
     thumbnail_path: Optional[str] = None
+    storage_key: Optional[str] = None
+    storage_url: Optional[str] = None
+    thumbnail_storage_key: Optional[str] = None
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime

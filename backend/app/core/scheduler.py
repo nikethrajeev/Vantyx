@@ -126,6 +126,8 @@ class AutonomousScheduler:
             stmt = select(PublishSchedule).where(
                 PublishSchedule.status.in_(["scheduled", "publishing"]),
                 PublishSchedule.scheduled_time <= now_utc,
+                # Interrupted channel uploads are flagged for the owner, never silently repeated
+                (PublishSchedule.channel_id.is_(None)) | (PublishSchedule.status == "scheduled"),
             )
             due_schedules = list((await db.execute(stmt)).scalars().all())
 
@@ -175,6 +177,8 @@ class AutonomousScheduler:
                             self._record_history("pipeline_trigger_failed", str(exc)[:150])
 
             # 3. Check for due publishing schedules
+            from app.modules.channels.service import ChannelService
+            await ChannelService.fail_interrupted(db)
             sched_stmt = select(PublishSchedule).where(
                 PublishSchedule.status == "scheduled",
                 PublishSchedule.scheduled_time <= now_utc,

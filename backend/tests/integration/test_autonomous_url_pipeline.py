@@ -7,7 +7,7 @@ Tests the complete flow:
 4. Media resolution to staged local video file
 5. Intelligence analysis (FFmpeg visual scene cuts + audio energy metrics)
 6. Selection scoring (hook, retention, audio scores)
-7. Production rendering (9:16 vertical Short 1080x1920)
+7. Production rendering (9:16 vertical Short 1440x2560)
 8. Output validation (file existence on disk, file size > 1024 bytes)
 9. Output gallery query (GET /api/v1/production/outputs)
 10. Stream with 206 Accept-Ranges & Download endpoints
@@ -111,7 +111,7 @@ class TestAutonomousUrlPipeline:
             assert matched_output["status"] == "completed"
             assert matched_output["file_exists"] is True
             assert matched_output["file_size_mb"] > 0
-            assert matched_output["resolution"] == "1080x1920"
+            assert matched_output["resolution"] == "1440x2560"
 
             job_id = matched_output["job_id"]
 

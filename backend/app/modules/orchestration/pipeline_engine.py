@@ -61,6 +61,7 @@ class AutonomousPipelineService:
             .options(
                 selectinload(IntakeBatchItem.source).selectinload(VideoSource.rights),
                 selectinload(IntakeBatchItem.source).selectinload(VideoSource.creator),
+                selectinload(IntakeBatchItem.batch),
             )
         )
         item = (await db.execute(stmt)).scalars().first()
@@ -248,7 +249,9 @@ class AutonomousPipelineService:
             if rendered_job and rendered_job.status == "completed":
                 try:
                     from app.modules.distribution.service import DistributionService
-                    await DistributionService.allocate_daily_slots_for_renders(db, [rendered_job])
+                    await DistributionService.allocate_daily_slots_for_renders(
+                        db, [rendered_job], channel_ids=item.batch.channel_ids
+                    )
                 except Exception as alloc_err:
                     logger.warning(f"Failed to auto-allocate slot for job #{rendered_job.id}: {alloc_err}")
 
@@ -369,7 +372,7 @@ class AutonomousPipelineService:
                 if successful_renders:
                     try:
                         schedules = await DistributionService.allocate_daily_slots_for_renders(
-                            db, successful_renders
+                            db, successful_renders, channel_ids=batch.channel_ids
                         )
                         logger.info(
                             f"[Batch {batch_id}] Successfully scheduled {len(schedules)} Shorts across daily slots."
@@ -418,17 +421,8 @@ class AutonomousPipelineService:
         limit: int = 50,
     ) -> List[Dict[str, Any]]:
         """Retrieve unified list of completed render outputs with rich context for the Outputs Studio."""
-        # Clean up any phantom files first
+        # Clean up any phantom local-only files first (cloud-backed jobs are preserved)
         await ProductionService.quarantine_orphaned_jobs(db)
-
-        stmt = (
-            select(RenderJob)
-            .options(
-                selectinload(RenderJob.candidate_id),  # handled via candidate
-            )
-            .order_by(RenderJob.created_at.desc())
-            .limit(limit)
-        )
         jobs = await ProductionService.list_jobs(db, limit=limit)
 
         outputs: List[Dict[str, Any]] = []
@@ -438,6 +432,7 @@ class AutonomousPipelineService:
 
             file_exists = False
             file_size_mb = 0.0
+            is_persisted_in_cloud = bool(getattr(job, "storage_key", None))
             if job.output_file_path:
                 p = Path(job.output_file_path)
                 if not p.is_absolute():
@@ -445,6 +440,8 @@ class AutonomousPipelineService:
                 if p.exists() and p.is_file():
                     file_exists = True
                     file_size_mb = round(p.stat().st_size / (1024 * 1024), 2)
+            if is_persisted_in_cloud:
+                file_exists = True
 
             outputs.append(
                 {
@@ -460,6 +457,9 @@ class AutonomousPipelineService:
                     "is_synthetic": job.is_synthetic,
                     "created_at": job.created_at,
                     "output_file_path": job.output_file_path,
+                    "storage_key": getattr(job, "storage_key", None),
+                    "storage_url": getattr(job, "storage_url", None),
+                    "is_persisted_in_cloud": is_persisted_in_cloud,
                     "file_exists": file_exists,
                     "file_size_mb": file_size_mb,
                     "source_title": source.title if source else f"Source #{job.source_id}",

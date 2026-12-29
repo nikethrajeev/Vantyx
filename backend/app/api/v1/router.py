@@ -3,9 +3,11 @@
 Mounts all modular v1 endpoint routers under a single versioned namespace.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from app.api.v1.endpoints import (
     analytics,
+    auth,
+    channels,
     discovery,
     distribution,
     health,
@@ -14,8 +16,12 @@ from app.api.v1.endpoints import (
     production,
     selection,
 )
+from app.core.auth import require_owner
 
-api_router = APIRouter()
+# Every route needs the owner's session unless app.core.auth lists it as public
+api_router = APIRouter(dependencies=[Depends(require_owner)])
+api_router.include_router(auth.router)
+api_router.include_router(channels.router)
 
 # Health and readiness routes
 api_router.include_router(health.router, tags=["System Health"])

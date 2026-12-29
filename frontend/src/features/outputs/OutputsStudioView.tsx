@@ -17,6 +17,7 @@ import {
   getRenderThumbnailUrl,
   getRenderDownloadUrl,
 } from '@/lib/api';
+import { SendToChannels } from '@/features/channels/SendToChannels';
 import { UnifiedOutputItem, NavigationSection } from '@/types';
 
 interface OutputsStudioViewProps {
@@ -309,6 +310,9 @@ export const OutputsStudioView: React.FC<OutputsStudioViewProps> = ({ onNavigate
                     </>
                   )}
                 </div>
+                {item.status === 'completed' && item.file_exists && !item.is_synthetic && (
+                  <SendToChannels jobId={item.job_id} />
+                )}
               </div>
             </div>
           ))}

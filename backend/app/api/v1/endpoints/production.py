@@ -107,10 +107,18 @@ async def stream_render_job(
     db: AsyncSession = Depends(get_db),
 ):
     job = await ProductionService.get_job(db, job_id)
-    if not job or not job.output_file_path:
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Render job not found")
+
+    media_path = job.output_file_path
+    if (not media_path or not os.path.exists(media_path)) and getattr(job, "storage_key", None):
+        from app.modules.storage.persistent_storage import PersistentStorageService
+        media_path = await PersistentStorageService.ensure_local_media_available(job)
+
+    if not media_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Render job or file not found")
-    
-    target_path = Path(job.output_file_path).resolve()
+
+    target_path = Path(media_path).resolve()
     if not _is_safe_path(target_path):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: path traversal detected")
 
@@ -134,10 +142,18 @@ async def download_render_job(
     db: AsyncSession = Depends(get_db),
 ):
     job = await ProductionService.get_job(db, job_id)
-    if not job or not job.output_file_path:
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Render job not found")
+
+    media_path = job.output_file_path
+    if (not media_path or not os.path.exists(media_path)) and getattr(job, "storage_key", None):
+        from app.modules.storage.persistent_storage import PersistentStorageService
+        media_path = await PersistentStorageService.ensure_local_media_available(job)
+
+    if not media_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Render job or file not found")
-    
-    target_path = Path(job.output_file_path).resolve()
+
+    target_path = Path(media_path).resolve()
     if not _is_safe_path(target_path):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: path traversal detected")
 
@@ -164,10 +180,18 @@ async def stream_render_thumbnail(
     db: AsyncSession = Depends(get_db),
 ):
     job = await ProductionService.get_job(db, job_id)
-    if not job or not job.thumbnail_path:
+    if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thumbnail not found")
 
-    thumb_path = Path(job.thumbnail_path).resolve()
+    thumb_file = job.thumbnail_path
+    if (not thumb_file or not os.path.exists(thumb_file)) and getattr(job, "thumbnail_storage_key", None):
+        from app.modules.storage.persistent_storage import PersistentStorageService
+        thumb_file = await PersistentStorageService.ensure_local_thumbnail_available(job)
+
+    if not thumb_file:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thumbnail not found")
+
+    thumb_path = Path(thumb_file).resolve()
     if not _is_safe_path(thumb_path):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: path traversal detected")
 

@@ -33,6 +33,9 @@ class PublishSchedule(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     render_job_id: Mapped[int] = mapped_column(ForeignKey("render_jobs.id", ondelete="CASCADE"), index=True, nullable=False)
     candidate_id: Mapped[int] = mapped_column(ForeignKey("candidate_clips.id", ondelete="CASCADE"), index=True, nullable=False)
+    # Null for schedules made before channels existed
+    channel_id: Mapped[Optional[int]] = mapped_column(ForeignKey("channels.id", ondelete="SET NULL"), index=True, nullable=True)
+    platform: Mapped[str] = mapped_column(String(16), default="youtube", server_default="youtube", nullable=False)
     scheduled_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
     slot_name: Mapped[str] = mapped_column(String(32), default="09:00", nullable=False)
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
@@ -43,7 +46,7 @@ class PublishSchedule(Base, TimestampMixin):
     privacy_status: Mapped[str] = mapped_column(String(32), default="private", nullable=False)  # private | public | unlisted
     status: Mapped[str] = mapped_column(
         String(32), default="scheduled", index=True, nullable=False
-    )  # scheduled | publishing | published | failed | cancelled
+    )  # awaiting_approval | scheduled | publishing | published | failed | cancelled
     youtube_video_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     publish_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

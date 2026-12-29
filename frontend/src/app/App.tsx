@@ -12,14 +12,52 @@ import { DistributionView } from '@/features/distribution/DistributionView';
 import { OrchestrationView } from '@/features/orchestration/OrchestrationView';
 import { AnalyticsView } from '@/features/analytics/AnalyticsView';
 import { ModulePlaceholderView } from '@/features/placeholders/ModulePlaceholderView';
+import { ChannelsView } from '@/features/channels/ChannelsView';
 import { useSystemHealth } from '@/hooks/useSystemHealth';
 import { NavigationSection } from '@/types';
 
+const VALID_SECTIONS: NavigationSection[] = [
+  'overview',
+  'url_workspace',
+  'outputs',
+  'channels',
+  'discovery',
+  'intelligence',
+  'selection',
+  'production',
+  'distribution',
+  'orchestration',
+  'analytics',
+];
+
+function resolveInitialSection(explicit?: NavigationSection): NavigationSection {
+  if (explicit) return explicit;
+  if (typeof window !== 'undefined') {
+    const slug = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (VALID_SECTIONS.includes(slug as NavigationSection)) {
+      return slug as NavigationSection;
+    }
+  }
+  return 'overview';
+}
+
 export const App: React.FC<{ initialSection?: NavigationSection }> = ({
-  initialSection = 'overview',
+  initialSection,
 }) => {
-  const [currentSection, setCurrentSection] = useState<NavigationSection>(initialSection);
+  const [currentSection, setCurrentSection] = useState<NavigationSection>(() =>
+    resolveInitialSection(initialSection)
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+
+  const handleSelectSection = (section: NavigationSection) => {
+    setCurrentSection(section);
+    if (typeof window !== 'undefined') {
+      const targetPath = section === 'overview' ? '/' : `/${section}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState({}, document.title, targetPath);
+      }
+    }
+  };
 
   const {
     connectionState,
@@ -36,7 +74,7 @@ export const App: React.FC<{ initialSection?: NavigationSection }> = ({
       {/* Collapsible Left Navigation Sidebar */}
       <Sidebar
         currentSection={currentSection}
-        onSelectSection={setCurrentSection}
+        onSelectSection={handleSelectSection}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
         connectionState={connectionState}
@@ -56,11 +94,12 @@ export const App: React.FC<{ initialSection?: NavigationSection }> = ({
         {/* Central Workspace Scroll Area */}
         <main className="flex-1 overflow-y-auto px-8 py-8">
           {currentSection === 'url_workspace' && (
-            <UrlWorkspaceView onNavigate={setCurrentSection} />
+            <UrlWorkspaceView onNavigate={handleSelectSection} />
           )}
           {currentSection === 'outputs' && (
-            <OutputsStudioView onNavigate={setCurrentSection} />
+            <OutputsStudioView onNavigate={handleSelectSection} />
           )}
+          {currentSection === 'channels' && <ChannelsView />}
           {currentSection === 'overview' && (
             <OverviewView
               connectionState={connectionState}
@@ -78,6 +117,7 @@ export const App: React.FC<{ initialSection?: NavigationSection }> = ({
           {currentSection === 'analytics' && <AnalyticsView />}
           {currentSection !== 'url_workspace' &&
             currentSection !== 'outputs' &&
+            currentSection !== 'channels' &&
             currentSection !== 'overview' &&
             currentSection !== 'discovery' &&
             currentSection !== 'intelligence' &&

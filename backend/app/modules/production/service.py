@@ -5,6 +5,7 @@ Applies blurred background side-fill or center crop, EBU R128 audio normalizatio
 and thumbnail extraction.
 """
 
+import asyncio
 import os
 import subprocess
 import time
@@ -20,6 +21,7 @@ from app.db.models.intelligence import VideoScene
 from app.db.models.production import RenderJob
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
+from app.modules.production.captions import hook_from_title, write_captions
 from app.modules.production.hd_rendering_engine import (
     DEFAULT_LANCZOS_FLAGS,
     DEFAULT_SHARPEN_FILTER,
@@ -176,7 +178,19 @@ class ProductionService(ProductionServiceInterface):
                 has_burned_subtitles=config.has_burned_subtitles,
             )
 
-            # 6. Execute Single-Pass HD Render
+            # 6. Captions and hook text, recorded only when something is really burned in
+            job.has_burned_subtitles = False
+            if config.has_burned_subtitles and has_local_file and not job.is_synthetic:
+                hook = config.hook_text if config.hook_text is not None else hook_from_title(candidate.title_suggestion)
+                subtitle_path = export_dir / f"captions_{job.id}_{timestamp_str}.ass"
+                job.has_burned_subtitles = await asyncio.to_thread(
+                    write_captions, os.path.abspath(local_file), candidate.start_time, candidate.end_time,
+                    hook, target_w, target_h, subtitle_path,
+                )
+                if job.has_burned_subtitles:
+                    hd_config.subtitle_file = str(subtitle_path)
+
+            # 7. Execute Single-Pass HD Render
             logger.info(f"Starting single-pass HD render job {job.id} for candidate {candidate_id} at {target_w}x{target_h}")
             render_res = HDRenderingEngine.execute_render(
                 input_path=str(local_file) if has_local_file else "",
@@ -189,6 +203,8 @@ class ProductionService(ProductionServiceInterface):
                 is_synthetic=job.is_synthetic,
                 timeout_seconds=300,
             )
+            if hd_config.subtitle_file:
+                Path(hd_config.subtitle_file).unlink(missing_ok=True)
 
             if not render_res.is_success:
                 raise RuntimeError(render_res.error_message or "HD Rendering failed")
@@ -217,20 +233,19 @@ class ProductionService(ProductionServiceInterface):
             if thumb_path.exists() and thumb_path.stat().st_size > 0:
                 job.thumbnail_path = str(thumb_path)
 
-            # 10. Upload Artifacts to Persistent Storage (R2 / S3) if configured
-            try:
-                from app.modules.storage.persistent_storage import PersistentStorageService
-                s_key, s_url, thumb_key = await PersistentStorageService.upload_render_artifacts(
-                    render_job=job,
-                    mp4_path=str(output_path),
-                    thumb_path=str(thumb_path) if thumb_path.exists() else None,
-                )
-                if s_key:
-                    job.storage_key = s_key
-                    job.storage_url = s_url
-                    job.thumbnail_storage_key = thumb_key
-            except Exception as storage_exc:
-                logger.warning(f"[Production] Persistent storage upload note: {storage_exc}")
+            # 10. Upload Artifacts to Persistent Storage (Cloudflare R2 / S3 / B2 / Supabase)
+            # In production, persistent storage upload is mandatory so artifacts survive runner termination.
+            from app.modules.storage.persistent_storage import PersistentStorageService
+            s_key, s_url, thumb_key = await PersistentStorageService.upload_render_artifacts(
+                render_job=job,
+                mp4_path=str(output_path),
+                thumb_path=str(thumb_path) if thumb_path.exists() else None,
+                require_persistent=settings.is_production,
+            )
+            if s_key:
+                job.storage_key = s_key
+                job.storage_url = s_url
+                job.thumbnail_storage_key = thumb_key
 
             candidate.status = "produced"
             await db.commit()
@@ -249,10 +264,6 @@ class ProductionService(ProductionServiceInterface):
             await db.commit()
             await db.refresh(job)
             raise
-            job.error_message = str(exc)
-            await db.commit()
-            await db.refresh(job)
-            return job
 
     # ---------------- Query Helpers & Integrity ----------------
 
@@ -262,6 +273,8 @@ class ProductionService(ProductionServiceInterface):
         
         Prevents ghost records where previous tests or manual file deletions leave
         completed jobs in the DB with non-existent files.
+        Preserves jobs persisted in cloud storage (storage_key present), since
+        stateless web containers (e.g. Render) retrieve them on demand.
         """
         stmt = select(RenderJob).where(RenderJob.status == "completed")
         result = await db.execute(stmt)
@@ -269,6 +282,10 @@ class ProductionService(ProductionServiceInterface):
         quarantined_count = 0
 
         for job in completed_jobs:
+            # Never quarantine completed renders backed by persistent cloud storage
+            if getattr(job, "storage_key", None):
+                continue
+
             is_corrupt = False
             if not job.output_file_path:
                 is_corrupt = True
