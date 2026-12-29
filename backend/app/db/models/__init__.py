@@ -10,6 +10,7 @@ from app.db.models.creator import (
     CreatorAuditLog,
     CreatorAssetAssociation,
 )
+from app.db.models.automation import AutomationRun
 from app.db.models.channel import Channel
 from app.db.models.source import VideoSource
 from app.db.models.rights import RightsRecord
@@ -37,6 +38,7 @@ from app.db.models.analytics import (
 
 __all__ = [
     "Base",
+    "AutomationRun",
     "Channel",
     "Creator",
     "VideoSource",

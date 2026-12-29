@@ -4,7 +4,7 @@ import os
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Iterable, List, Optional, Set
+from typing import AsyncIterator, Dict, Iterable, List, Optional, Set
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +16,7 @@ from app.core.security import decrypt_token, encrypt_token
 from app.db.models.channel import Channel
 from app.db.models.distribution import PublishSchedule, UploadJob, YouTubeAccount
 from app.db.models.production import RenderJob
+from app.db.models.source import VideoSource
 from app.modules.channels.publishers import (
     InstagramClient,
     PublishError,
@@ -34,6 +35,7 @@ STATE_TTL_SECONDS = 900
 STUCK_AFTER = timedelta(minutes=30)
 INSTAGRAM_REFRESH_BEFORE = timedelta(days=20)
 SEARCH_DAYS = 60
+AUTOMATIC = ("ai_story", "reusable_clip")
 
 
 def _utc(value: datetime) -> datetime:
@@ -144,7 +146,9 @@ class ChannelService:
     # ---------------- Scheduling ----------------
 
     @staticmethod
-    async def _next_slot(db: AsyncSession, channel: Channel) -> tuple[datetime, str]:
+    async def _free_slots(
+        db: AsyncSession, channel: Channel, days: int = SEARCH_DAYS
+    ) -> AsyncIterator[tuple[datetime, str]]:
         now = datetime.now(timezone.utc)
         rows = await db.execute(
             select(PublishSchedule.scheduled_time).where(
@@ -153,21 +157,33 @@ class ChannelService:
         )
         taken: Set[datetime] = {_utc(t) for t in rows.scalars()}
         today = now.astimezone(TimezoneHelper.KOLKATA_TZ).date()
-        for offset in range(SEARCH_DAYS):
+        for offset in range(days):
             day = (today + timedelta(days=offset)).strftime("%Y-%m-%d")
             for slot in channel.slots:
                 when = TimezoneHelper.slot_to_utc(day, slot)
                 if when > now and when not in taken:
-                    return when, slot
+                    yield when, slot
+
+    @classmethod
+    async def count_free_slots(cls, db: AsyncSession, channel: Channel, ahead: timedelta) -> int:
+        limit = datetime.now(timezone.utc) + ahead
+        return sum([1 async for when, _ in cls._free_slots(db, channel, ahead.days + 2) if when <= limit])
+
+    @classmethod
+    async def _next_slot(cls, db: AsyncSession, channel: Channel) -> tuple[datetime, str]:
+        async for found in cls._free_slots(db, channel):
+            return found
         raise PublishingEligibilityError(f"'{channel.name}' has no free slot in the next {SEARCH_DAYS} days.")
 
     @staticmethod
-    def _metadata(channel: Channel, base_title: str, base_description: str) -> Dict[str, str]:
+    def _metadata(channel: Channel, base_title: str, base_description: str, extra_tags: Iterable[str] = ()) -> Dict[str, str]:
         """Give each channel its own hashtags while keeping the creator attribution."""
         body = "\n".join(
             line for line in base_description.splitlines() if not line.startswith("#")
         ).strip()
         tags = [f"#{t}" for t in re.findall(r"[^\s,#]+", channel.hashtags or "")]
+        known = {t.lower() for t in tags}
+        tags += [f"#{t}" for t in extra_tags if t and f"#{t.lower()}" not in known]
         if channel.platform == "youtube" and "#shorts" not in {t.lower() for t in tags}:
             tags.append("#Shorts")
         title = re.sub(r"\s*#shorts\b", "", base_title, flags=re.IGNORECASE).strip()
@@ -192,6 +208,10 @@ class ChannelService:
                 db, render_job.candidate_id, render_job.id, channel_id=channel.id
             )
             title, description, _ = DistributionService.build_publication_metadata(candidate, source)
+            extra_tags = []
+            if source.discovery_method in AUTOMATIC:  # these already carry their own credits
+                description = source.description or ""
+                extra_tags = (source.raw_metadata or {}).get("hashtags") or []
             when, slot = await cls._next_slot(db, channel)
             schedule = PublishSchedule(
                 candidate_id=candidate.id,
@@ -205,7 +225,7 @@ class ChannelService:
                 privacy_status=channel.visibility if channel.platform == "youtube" else "public",
                 status="scheduled" if channel.auto_approve else AWAITING,
                 is_mock=cls.is_mock(channel),
-                **cls._metadata(channel, title, description),
+                **cls._metadata(channel, title, description, extra_tags),
             )
             db.add(schedule)
             await db.commit()
@@ -315,6 +335,11 @@ class ChannelService:
         return schedule
 
     @staticmethod
+    async def _is_ai_generated(db: AsyncSession, job: RenderJob) -> bool:
+        source = await db.get(VideoSource, job.source_id)
+        return bool(source and source.discovery_method == "ai_story")
+
+    @staticmethod
     async def _publish_youtube(
         db: AsyncSession, channel: Channel, job: RenderJob, schedule: PublishSchedule
     ) -> PublishResult:
@@ -329,7 +354,8 @@ class ChannelService:
             raise PublishError("The video file is missing.")
         tags = [t.strip() for t in (schedule.tags or "").split(",") if t.strip()]
         return await publish_youtube(
-            token, path, schedule.title, schedule.description or "", tags, schedule.privacy_status
+            token, path, schedule.title, schedule.description or "", tags, schedule.privacy_status,
+            ai_generated=await ChannelService._is_ai_generated(db, job),
         )
 
     @staticmethod
@@ -348,4 +374,7 @@ class ChannelService:
             channel.access_token = encrypt_token(token)
             await db.commit()
         caption = f"{schedule.title}\n\n{schedule.description or ''}".strip()[:2200]
-        return await InstagramClient.publish_reel(token, channel.external_id, video_url, caption)
+        return await InstagramClient.publish_reel(
+            token, channel.external_id, video_url, caption,
+            ai_generated=await ChannelService._is_ai_generated(db, job),
+        )

@@ -10,12 +10,42 @@ from app.core.config import Settings, settings
 from app.main import app
 
 
+def _create_missing_test_videos() -> None:
+    """Large test videos are not stored in git, so a fresh checkout makes its own."""
+    import subprocess
+
+    wanted = {
+        "data/media/synthetic_test_footage_1080p.mp4": ("1920x1080", 60),
+        "data/exports/vantyx_short_5_1795328770.mp4": ("720x1280", 20),
+    }
+    for name, (size, seconds) in wanted.items():
+        path = Path(name)
+        if path.exists():
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [settings.get_ffmpeg_executable(), "-y", "-loglevel", "error",
+             # Four plain scenes, so scene detection has three real cuts to find
+             "-f", "lavfi", "-i",
+             f"color=0x203060:s={size}:r=30:d={seconds},"
+             + ",".join(
+                 f"drawbox=color={color}:t=fill:enable='gte(t,{seconds * n / 4})'"
+                 for n, color in ((1, "0xA03020"), (2, "0x30A060"), (3, "0xC0A040"))
+             ),
+             "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)],
+            check=True, timeout=180,
+        )
+
+
 @pytest.fixture(scope="session", autouse=True)
 def initialize_test_database():
     """Ensure an isolated test database is configured and initialized for the test session."""
     import asyncio
     import app.db.session as db_session
     from app.db.session import init_db, get_async_engine
+
+    _create_missing_test_videos()
 
     # 1. Point to dedicated isolated test database to protect persistent storage
     test_db_file = Path("data/test_vantyx.db").resolve()

@@ -2,11 +2,14 @@
 
 import re
 from datetime import datetime
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.config import settings
+
+ContentMode = Literal["manual", "clips", "stories"]
+StoryType = Literal["news", "drama", "horror", "facts"]
 
 
 def _clean_slots(slots: List[str]) -> List[str]:
@@ -25,6 +28,10 @@ class ChannelCreate(BaseModel):
     )
     auto_approve: bool = False
     visibility: Literal["public", "unlisted", "private"] = "public"
+    content_mode: ContentMode = "manual"
+    topic: Optional[str] = Field(None, max_length=300)
+    story_types: List[StoryType] = []
+    voice: Optional[str] = Field(None, max_length=32)
 
     _slots = field_validator("slots")(_clean_slots)
 
@@ -36,6 +43,10 @@ class ChannelUpdate(BaseModel):
     auto_approve: Optional[bool] = None
     visibility: Optional[Literal["public", "unlisted", "private"]] = None
     is_active: Optional[bool] = None
+    content_mode: Optional[ContentMode] = None
+    topic: Optional[str] = Field(None, max_length=300)
+    story_types: Optional[List[StoryType]] = None
+    voice: Optional[str] = Field(None, max_length=32)
 
     @field_validator("slots")
     @classmethod
@@ -57,8 +68,28 @@ class ChannelResponse(BaseModel):
     is_connected: bool
     handle: Optional[str] = None
     is_mock: bool = False
+    content_mode: str = "manual"
+    topic: Optional[str] = None
+    story_types: Optional[List[str]] = None
+    voice: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class SetupItem(BaseModel):
+    name: str
+    ready: bool
+    help: str
+
+
+class AutopilotStatus(BaseModel):
+    setup: List[SetupItem]
+    voices: Dict[str, str]
+    can_start: bool
+    last_run_at: Optional[datetime] = None
+    last_run_status: Optional[str] = None
+    videos_made: int = 0
+    problems: List[str] = []
 
 
 class QueueItem(BaseModel):

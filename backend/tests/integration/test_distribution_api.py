@@ -6,7 +6,9 @@ import pytest
 from starlette.testclient import TestClient
 
 
-def test_oauth_endpoints(sync_client: TestClient):
+def test_oauth_endpoints(sync_client: TestClient, monkeypatch):
+    monkeypatch.setattr("app.core.config.settings.GOOGLE_CLIENT_ID", "test-id")
+    monkeypatch.setattr("app.core.config.settings.GOOGLE_CLIENT_SECRET", "test-secret")
     """Verify OAuth URL retrieval, redirect URI exactness, and browser/API callback handling."""
     # 1. Inspect generated authorization URL
     url_resp = sync_client.get("/api/v1/distribution/oauth/url")

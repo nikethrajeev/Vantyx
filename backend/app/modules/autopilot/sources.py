@@ -1,0 +1,195 @@
+"""Finds story material and reusable footage from free, keyless or free-key services."""
+
+import random
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from html import unescape
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+
+import httpx
+
+from app.core.config import settings
+from app.core.logging import logger
+
+# Wikimedia's policy: name the tool and say how to reach whoever runs it
+AGENT = {"User-Agent": f"VantyxBot/1.0 ({settings.CONTACT_URL}) httpx/{httpx.__version__}"}
+TRENDS = "https://trends.google.com/trending/rss?geo={region}"
+WIKI = "https://api.wikimedia.org/feed/v1/wikipedia/en"
+COMMONS = "https://commons.wikimedia.org/w/api.php"
+PEXELS = "https://api.pexels.com/v1/videos/search"
+HT = "{https://trends.google.com/trending/rss}"
+
+# Share-alike, non-commercial and no-derivatives licenses do not fit edited channel videos
+REUSABLE = re.compile(r"^(CC0|CC BY \d(\.\d)?( [a-z]{2,3})?|CC BY|Public domain|PD\b.*)$", re.IGNORECASE)
+MAX_CLIP_BYTES = 300 * 1024 * 1024
+
+
+@dataclass
+class Material:
+    """Facts the writer may use. `text` is the only thing it is allowed to rely on."""
+
+    topic: str
+    text: str
+    credit: str
+
+
+async def _get_json(client: httpx.AsyncClient, url: str, **kwargs: Any) -> Dict[str, Any]:
+    response = await client.get(url, **kwargs)
+    response.raise_for_status()
+    return response.json()
+
+
+def parse_trends(xml: str) -> List[Material]:
+    found = []
+    for item in ET.fromstring(xml).iter("item"):
+        topic = (item.findtext("title") or "").strip()
+        lines, outlets = [], []
+        for news in item.findall(f"{HT}news_item"):
+            headline = (news.findtext(f"{HT}news_item_title") or "").strip()
+            outlet = (news.findtext(f"{HT}news_item_source") or "").strip()
+            if headline:
+                lines.append(f"- {headline} {news.findtext(f'{HT}news_item_snippet') or ''}".strip() + f" ({outlet})")
+                outlets.append(outlet)
+        if topic and len(lines) >= 2:  # one headline is too little to tell a story from
+            found.append(Material(topic, "\n".join(lines), "Reported by " + ", ".join(dict.fromkeys(filter(None, outlets)))))
+    return found
+
+
+def _article(page: Dict[str, Any]) -> Optional[Material]:
+    text = page.get("extract") or ""
+    title = page.get("normalizedtitle") or page.get("titles", {}).get("normalized") or ""
+    return Material(title, text, f"Facts from Wikipedia: {title}") if title and len(text) > 200 else None
+
+
+async def news_material() -> List[Material]:
+    """What people are searching for and reading about right now."""
+    found: List[Material] = []
+    async with httpx.AsyncClient(timeout=20.0, headers=AGENT, follow_redirects=True) as client:
+        try:
+            response = await client.get(TRENDS.format(region=settings.AUTOPILOT_REGION))
+            response.raise_for_status()
+            found += parse_trends(response.text)
+        except (httpx.HTTPError, ET.ParseError) as exc:
+            logger.warning(f"[Autopilot] Google Trends unavailable: {type(exc).__name__}")
+        # Yesterday's list: today's is not complete until the day ends
+        day = datetime.now(timezone.utc) - timedelta(days=1)
+        try:
+            feed = await _get_json(client, f"{WIKI}/featured/{day:%Y/%m/%d}")
+            for story in feed.get("news", []):
+                extracts = [link["extract"] for link in story.get("links", [])[:3] if link.get("extract")]
+                if extracts:
+                    headline = unescape(re.sub(r"<[^>]+>|<!--.*?-->", "", story.get("story", "")))
+                    found.append(Material(headline[:120], "\n".join([headline, *extracts]), "Facts from Wikipedia"))
+            found += filter(None, (_article(p) for p in feed.get("mostread", {}).get("articles", [])[:25]))
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning(f"[Autopilot] Wikipedia news unavailable: {type(exc).__name__}")
+    return found
+
+
+async def fact_material() -> List[Material]:
+    """Events that happened on this day in history."""
+    today = datetime.now(timezone.utc)
+    async with httpx.AsyncClient(timeout=20.0, headers=AGENT) as client:
+        feed = await _get_json(client, f"{WIKI}/onthisday/events/{today:%m/%d}")
+    found = []
+    for event in feed.get("events", []):
+        extracts = [p["extract"] for p in event.get("pages", [])[:2] if p.get("extract")]
+        if extracts:
+            text = f"On this day in {event.get('year')}: {event['text']}\n" + "\n".join(extracts)
+            found.append(Material(event["text"][:120], text, "Facts from Wikipedia"))
+    return found
+
+
+# ---------------- Stock footage ----------------
+
+async def stock_clip(client: httpx.AsyncClient, search: str, used: Set[int], destination: Path) -> bool:
+    """Download one portrait Pexels clip matching the search."""
+    data = await _get_json(
+        client, PEXELS,
+        headers={"Authorization": settings.PEXELS_API_KEY.strip()},
+        params={"query": search, "orientation": "portrait", "per_page": 15},
+    )
+    options = []
+    for video in data.get("videos", []):
+        files = [
+            f for f in video.get("video_files", [])
+            if f.get("file_type") == "video/mp4" and 700 <= min(f.get("width") or 0, f.get("height") or 0) <= 1100
+        ]
+        if files and video["id"] not in used:
+            options.append((video["id"], max(files, key=lambda f: f["width"])["link"]))
+    if not options:
+        return False
+    video_id, link = random.choice(options[:6])
+    used.add(video_id)
+    await download(client, link, destination, 100 * 1024 * 1024)
+    return True
+
+
+async def download(client: httpx.AsyncClient, url: str, destination: Path, limit: int) -> None:
+    size = 0
+    async with client.stream("GET", url, follow_redirects=True) as response:
+        response.raise_for_status()
+        with open(destination, "wb") as f:
+            async for chunk in response.aiter_bytes():
+                size += len(chunk)
+                if size > limit:
+                    raise ValueError("The video file is too large.")
+                f.write(chunk)
+
+
+# ---------------- Reusable clips ----------------
+
+@dataclass
+class ReusableVideo:
+    key: str
+    title: str
+    description: str
+    download_url: str
+    page_url: str
+    license: str
+    creator: str
+    duration: float
+
+    @property
+    def credit(self) -> str:
+        return f'"{self.title}" by {self.creator}, {self.license}, via Wikimedia Commons (edited): {self.page_url}'
+
+
+def _plain(value: str) -> str:
+    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", value))).strip()
+
+
+def parse_commons(data: Dict[str, Any]) -> List[ReusableVideo]:
+    found = []
+    pages = sorted(data.get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
+    for page in pages:
+        info = (page.get("videoinfo") or [{}])[0]
+        meta = {k: _plain(str(v.get("value", ""))) for k, v in info.get("extmetadata", {}).items()}
+        duration = float(info.get("duration") or 0)
+        if (
+            not REUSABLE.match(meta.get("LicenseShortName", ""))
+            or meta.get("Restrictions")
+            or not 20 <= duration <= 1200
+            or (info.get("height") or 0) < 720
+            or (info.get("size") or 0) > MAX_CLIP_BYTES
+        ):
+            continue
+        name = re.sub(r"\.\w+$", "", page["title"].removeprefix("File:"))
+        found.append(ReusableVideo(
+            key=f"commons_{page['pageid']}", title=name[:200], description=meta.get("ImageDescription", "")[:800],
+            download_url=info["url"], page_url=info["descriptionurl"], license=meta["LicenseShortName"],
+            creator=(meta.get("Artist") or "Unknown author")[:120], duration=duration,
+        ))
+    return found
+
+
+async def reusable_videos(search: str) -> List[ReusableVideo]:
+    async with httpx.AsyncClient(timeout=30.0, headers=AGENT) as client:
+        return parse_commons(await _get_json(client, COMMONS, params={
+            "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 50,
+            "gsrsearch": f"filetype:video {search}", "prop": "videoinfo",
+            "viprop": "url|size|mime|extmetadata",
+        }))

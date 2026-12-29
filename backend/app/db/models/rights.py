@@ -1,10 +1,13 @@
 """Rights & Commercial Permission Management Model."""
 
 from datetime import datetime
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.db.models.source import VideoSource
 
 
 class RightsRecord(Base, TimestampMixin):

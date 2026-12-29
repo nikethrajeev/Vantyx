@@ -1,16 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { getRenderStreamUrl, getRenderThumbnailUrl } from '@/lib/api';
+import { AutopilotPanel } from './AutopilotPanel';
 import {
+  AutopilotStatus,
   Channel,
   ChannelSettings,
+  ContentMode,
   Platform,
   QueueItem,
+  StoryType,
   Visibility,
   approveItem,
   connectChannel,
   createChannel,
   deleteChannel,
   disconnectChannel,
+  getAutopilot,
   listChannels,
   listQueue,
   rejectItem,
@@ -38,6 +43,22 @@ const EMPTY: ChannelSettings = {
   slots: ['09:00', '13:00', '17:00', '21:00'],
   auto_approve: false,
   visibility: 'public',
+  content_mode: 'manual',
+  topic: '',
+  story_types: ['news', 'drama', 'horror', 'facts'],
+  voice: 'am_michael',
+};
+
+const CONTENT: Record<ContentMode, string> = {
+  manual: 'Only videos I add',
+  clips: 'Automatic clips from free-to-reuse videos',
+  stories: 'Automatic AI stories',
+};
+const STORIES: Record<StoryType, string> = {
+  news: 'Viral news and trends',
+  drama: 'Drama',
+  horror: 'Horror and mystery',
+  facts: 'Amazing facts',
 };
 
 function formatTime(iso: string): string {
@@ -55,9 +76,10 @@ function formatTime(iso: string): string {
 
 const ChannelForm: React.FC<{
   channel?: Channel;
+  voices: Record<string, string>;
   onSave: (settings: ChannelSettings, platform: Platform) => Promise<void>;
   onCancel: () => void;
-}> = ({ channel, onSave, onCancel }) => {
+}> = ({ channel, voices, onSave, onCancel }) => {
   const [platform, setPlatform] = useState<Platform>(channel?.platform ?? 'youtube');
   const [form, setForm] = useState<ChannelSettings>(channel ?? EMPTY);
   const [slots, setSlots] = useState(form.slots.join(', '));
@@ -65,13 +87,17 @@ const ChannelForm: React.FC<{
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    const { name, hashtags, auto_approve, visibility } = form;
+    const { name, hashtags, auto_approve, visibility, content_mode, topic, story_types, voice } = form;
     onSave(
       {
         name: name.trim(),
         hashtags,
         auto_approve,
         visibility,
+        content_mode,
+        topic: topic?.trim() || null,
+        story_types: story_types ?? [],
+        voice,
         slots: slots.split(/[\s,]+/).filter(Boolean).map((s) => s.padStart(5, '0')),
       },
       platform
@@ -120,6 +146,62 @@ const ChannelForm: React.FC<{
             <option value="private">Only me (private)</option>
           </select>
         </label>
+      )}
+      <label>
+        What to post
+        <select
+          value={form.content_mode}
+          onChange={(e) => {
+            const content_mode = e.target.value as ContentMode;
+            set({ content_mode, auto_approve: content_mode !== 'manual' });
+          }}
+          className={INPUT}
+        >
+          {Object.entries(CONTENT).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
+      {form.content_mode !== 'manual' && (
+        <label>
+          {form.content_mode === 'clips' ? 'Topics, separated by commas' : 'Topic (optional)'}
+          <input
+            required={form.content_mode === 'clips'}
+            maxLength={300}
+            placeholder={form.content_mode === 'clips' ? 'space, wild animals, trains, volcanoes' : 'leave empty for anything'}
+            value={form.topic ?? ''}
+            onChange={(e) => set({ topic: e.target.value })}
+            className={INPUT}
+          />
+        </label>
+      )}
+      {form.content_mode === 'stories' && (
+        <>
+          <fieldset>
+            <legend>Story types</legend>
+            <div className="mt-1 flex flex-wrap gap-3">
+              {(Object.keys(STORIES) as StoryType[]).map((type) => {
+                const chosen = form.story_types ?? [];
+                return (
+                  <label key={type} className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={chosen.includes(type)}
+                      onChange={() =>
+                        set({ story_types: chosen.includes(type) ? chosen.filter((t) => t !== type) : [...chosen, type] })
+                      }
+                    />
+                    {STORIES[type]}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+          <label>
+            Voice
+            <select value={form.voice ?? ''} onChange={(e) => set({ voice: e.target.value })} className={INPUT}>
+              {Object.entries(voices).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </label>
+        </>
       )}
       <label className="flex items-center gap-2 self-end pb-2">
         <input type="checkbox" checked={form.auto_approve} onChange={(e) => set({ auto_approve: e.target.checked })} />
@@ -216,6 +298,7 @@ const QueueCard: React.FC<{ item: QueueItem; act: (work: () => Promise<unknown>)
 
 export const ChannelsView: React.FC = () => {
   const [channels, setChannels] = useState<Channel[]>([]);
+  const [autopilot, setAutopilot] = useState<AutopilotStatus | null>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [filter, setFilter] = useState<number | null>(null);
   const [editing, setEditing] = useState<number | 'new' | null>(null);
@@ -224,9 +307,10 @@ export const ChannelsView: React.FC = () => {
   const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
-    const [c, q] = await Promise.all([listChannels(), listQueue()]);
+    const [c, q, a] = await Promise.all([listChannels(), listQueue(), getAutopilot()]);
     setChannels(c);
     setQueue(q);
+    setAutopilot(a);
   }, []);
 
   useEffect(() => {
@@ -243,12 +327,13 @@ export const ChannelsView: React.FC = () => {
       .finally(() => setLoading(false));
   }, [load]);
 
-  const act = async (work: () => Promise<unknown>) => {
+  const act = async (work: () => Promise<unknown>, done?: string) => {
     setBusy(true);
     setMessage(null);
     try {
       await work();
       await load();
+      if (done) setMessage({ error: false, text: done });
     } catch (err: any) {
       setMessage({ error: true, text: err.message });
     } finally {
@@ -276,6 +361,7 @@ export const ChannelsView: React.FC = () => {
         </div>
         {editing === 'new' && (
           <ChannelForm
+            voices={autopilot?.voices ?? {}}
             onCancel={() => setEditing(null)}
             onSave={(settings, platform) =>
               act(async () => {
@@ -296,6 +382,7 @@ export const ChannelsView: React.FC = () => {
               <li key={c.id} className="md:col-span-2">
                 <ChannelForm
                   channel={c}
+                  voices={autopilot?.voices ?? {}}
                   onCancel={() => setEditing(null)}
                   onSave={(settings) =>
                     act(async () => {
@@ -318,6 +405,7 @@ export const ChannelsView: React.FC = () => {
                 <p className="text-xs text-vantyx-textSecondary">
                   {c.slots.join(', ')} · {c.auto_approve ? 'Posts by itself' : 'Asks you first'}
                 </p>
+                <p className="text-xs text-vantyx-textSecondary">{CONTENT[c.content_mode]}</p>
                 {c.is_mock && (
                   <p className="text-xs text-vantyx-textSecondary">Practice mode: nothing is really posted.</p>
                 )}
@@ -370,6 +458,10 @@ export const ChannelsView: React.FC = () => {
           )}
         </ul>
       </section>
+
+      {autopilot && channels.some((c) => c.content_mode !== 'manual') && (
+        <AutopilotPanel status={autopilot} busy={busy} onStart={act} formatTime={formatTime} />
+      )}
 
       {channels.length > 0 && (
         <section className="space-y-6">

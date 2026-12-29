@@ -5,24 +5,28 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.logging import logger
+from app.db.models.automation import AutomationRun
 from app.db.models.channel import Channel
 from app.db.models.distribution import PublishSchedule
 from app.db.models.production import RenderJob
 from app.db.session import get_db
-from app.modules.channels.publishers import PublishError
+from app.modules.channels.publishers import InstagramClient, PublishError
 from app.modules.channels.service import AWAITING, ChannelService
 from app.modules.distribution.service import PublishingEligibilityError
 from app.schemas.channels import (
+    AutopilotStatus,
     ChannelCreate,
     ChannelResponse,
     ChannelUpdate,
     QueueItem,
     QueueItemUpdate,
     ScheduleRequest,
+    SetupItem,
 )
 
 router = APIRouter(prefix="/channels", tags=["Channels"])
@@ -106,6 +110,43 @@ async def instagram_callback(
         logger.error(f"[Channels] Instagram connection failed: {type(exc).__name__}")
         return back_to_dashboard(error="Could not connect to Instagram. Try again.")
     return back_to_dashboard(connected=channel.name)
+
+
+@router.get("/autopilot", response_model=AutopilotStatus)
+async def autopilot_status(db: AsyncSession = Depends(get_db)):
+    from app.modules.autopilot.voice import VOICES
+    from app.modules.distribution.service import DistributionService
+    from app.modules.storage.persistent_storage import PersistentStorageService
+
+    client_id, client_secret, _ = DistributionService.get_oauth_client_config()
+    checks = [
+        ("Google AI key", settings.GEMINI_API_KEY, "GEMINI_API_KEY: writes stories and picks clips"),
+        ("Stock footage key", settings.PEXELS_API_KEY, "PEXELS_API_KEY: background videos for stories"),
+        ("Cloud storage", PersistentStorageService.is_cloud_storage_configured(), "S3_* keys from Backblaze B2"),
+        ("YouTube login", client_id and client_secret, "YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET"),
+        ("Instagram login", InstagramClient.is_configured(), "INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET"),
+        ("GitHub start button", settings.GITHUB_WORKFLOW_PAT, "GITHUB_WORKFLOW_PAT: only for 'Make videos now'"),
+    ]
+    run = (await db.execute(select(AutomationRun).order_by(AutomationRun.id.desc()).limit(1))).scalars().first()
+    return AutopilotStatus(
+        setup=[SetupItem(name=n, ready=bool(ready), help=text) for n, ready, text in checks],
+        voices=VOICES,
+        can_start=bool(settings.GITHUB_REPOSITORY and settings.GITHUB_WORKFLOW_PAT),
+        last_run_at=run.created_at if run else None,
+        last_run_status=run.status if run else None,
+        videos_made=run.videos_made if run else 0,
+        problems=run.problems if run else [],
+    )
+
+
+@router.post("/autopilot/start", status_code=status.HTTP_202_ACCEPTED)
+async def start_autopilot():
+    from app.core.github_dispatch import dispatch_workflow
+
+    started, message = await dispatch_workflow("autopilot.yml", {})
+    if not started:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=message)
+    return {"message": "Started. New videos appear here in about 10 to 30 minutes."}
 
 
 @router.get("/queue", response_model=List[QueueItem])

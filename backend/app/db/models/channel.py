@@ -23,6 +23,14 @@ class Channel(Base, TimestampMixin):
     visibility: Mapped[str] = mapped_column(String(16), default="public", nullable=False)  # YouTube only
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
+    # What the autopilot makes for this channel
+    content_mode: Mapped[str] = mapped_column(
+        String(16), default="manual", server_default="manual", nullable=False
+    )  # manual | clips | stories
+    topic: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    story_types: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)  # news | drama | horror | facts
+    voice: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+
     # Filled in when the channel is connected
     external_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     handle: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)

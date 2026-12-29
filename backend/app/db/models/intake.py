@@ -1,11 +1,15 @@
 """VANTYX Batch Intake & URL Tracking Models."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 from sqlalchemy import JSON, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.db.models.creator import Creator
+    from app.db.models.source import VideoSource
 
 
 class IntakeBatch(Base, TimestampMixin):

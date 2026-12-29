@@ -137,7 +137,7 @@ async def readiness_probe() -> ReadinessResponse:
     ai_health = ComponentHealth(
         status="healthy" if ai_configured else "heuristic_fallback",
         message=(
-            "Google Gemini Multimodal API active (gemini-2.5-flash)"
+            f"Google Gemini API active ({settings.GEMINI_MODEL})"
             if ai_configured
             else "GEMINI_API_KEY unset: Heuristic rule-based segmentation engine active (visual frame AI disabled)"
         ),

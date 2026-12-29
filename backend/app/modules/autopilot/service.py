@@ -1,0 +1,296 @@
+"""Keeps every automatic channel's upcoming posting times filled with new videos."""
+
+import asyncio
+import subprocess
+import tempfile
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.logging import logger
+from app.db.models.automation import AutomationRun
+from app.db.models.channel import Channel
+from app.db.models.distribution import PublishSchedule
+from app.db.models.production import RenderJob
+from app.db.models.rights import RightsRecord
+from app.db.models.selection import CandidateClip
+from app.db.models.source import VideoSource
+from app.modules.autopilot import clips, stories
+from app.modules.autopilot.llm import AIError
+from app.modules.channels.service import ChannelService
+from app.modules.production.quality_gate import QualityControlService
+from app.modules.production.service import ProductionService
+from app.modules.storage.persistent_storage import PersistentStorageService
+from app.schemas.production import RenderSettingsInput
+
+STORY, CLIP = "ai_story", "reusable_clip"
+KEEP_POSTED_FOR = timedelta(days=14)
+STALE_RUN = timedelta(hours=3)
+
+
+class SetupError(RuntimeError):
+    """The owner still has to provide something."""
+
+
+def missing_setup(channel: Channel) -> List[str]:
+    missing = []
+    if not settings.GEMINI_API_KEY:
+        missing.append("GEMINI_API_KEY")
+    if channel.content_mode == "stories" and not settings.PEXELS_API_KEY:
+        missing.append("PEXELS_API_KEY")
+    if channel.content_mode == "clips" and not (channel.topic or "").strip():
+        missing.append("a topic for the channel")
+    if settings.is_production and not PersistentStorageService.is_cloud_storage_configured():
+        missing.append("cloud storage keys")
+    if not ChannelService.is_mock(channel) and not channel.is_connected:
+        missing.append("the channel's login (press Connect)")
+    return missing
+
+
+class Autopilot:
+    @classmethod
+    async def run(cls, db: AsyncSession) -> AutomationRun:
+        """One pass over all automatic channels. One channel's trouble never stops the others."""
+        await cls._close_stale_runs(db)
+        run = AutomationRun(problems=[])
+        db.add(run)
+        await db.commit()
+        run_id = run.id
+        problems: List[str] = []
+        made = 0
+
+        rows = await db.execute(
+            select(Channel.id, Channel.name)
+            .where(Channel.is_active.is_(True), Channel.content_mode != "manual")
+            .order_by(Channel.id)
+        )
+        # Channels take turns, so the limit per run is shared fairly
+        waiting = [(channel_id, name) for channel_id, name in rows.all()]
+        while waiting and made < settings.AUTOPILOT_MAX_VIDEOS_PER_RUN:
+            still_waiting = []
+            for channel_id, name in waiting:
+                if made >= settings.AUTOPILOT_MAX_VIDEOS_PER_RUN:
+                    break
+                try:
+                    count = await cls._fill_one(db, channel_id)
+                    made += count
+                    if count:
+                        still_waiting.append((channel_id, name))
+                except Exception as exc:
+                    await db.rollback()
+                    known = isinstance(exc, (SetupError, AIError, RuntimeError, ValueError))
+                    logger.error(f"[Autopilot] {name}: {exc}", exc_info=not known)
+                    problems.append(f"{name}: {exc if known else type(exc).__name__}"[:400])
+            waiting = still_waiting
+
+        try:
+            await cls._free_storage(db)
+        except Exception as exc:
+            await db.rollback()
+            logger.warning(f"[Autopilot] Storage cleanup skipped: {exc}")
+
+        run = await db.get(AutomationRun, run_id)
+        run.videos_made, run.problems = made, problems
+        run.status = "problems" if problems else "ok"
+        run.finished_at = datetime.now(timezone.utc)
+        await db.commit()
+        return run
+
+    @staticmethod
+    async def _close_stale_runs(db: AsyncSession) -> None:
+        rows = await db.execute(select(AutomationRun).where(
+            AutomationRun.status == "running", AutomationRun.created_at < datetime.now(timezone.utc) - STALE_RUN
+        ))
+        for run in rows.scalars():
+            run.status, run.problems = "problems", ["This run was cut off before it finished."]
+        await db.commit()
+
+    @classmethod
+    async def _fill_one(cls, db: AsyncSession, channel_id: int) -> int:
+        """Make the next video (or the clips from one video) if the channel needs any."""
+        channel = await db.get(Channel, channel_id)
+        needed = await ChannelService.count_free_slots(db, channel, timedelta(hours=settings.AUTOPILOT_HOURS_AHEAD))
+        if needed == 0:
+            return 0
+        missing = missing_setup(channel)
+        if missing:
+            raise SetupError("Still needed: " + ", ".join(missing))
+        if channel.content_mode == "stories":
+            return await cls._add_story(db, channel)
+        return await cls._add_clips(db, channel, min(needed, 3))
+
+    # ---------------- Stories ----------------
+
+    @classmethod
+    async def _add_story(cls, db: AsyncSession, channel: Channel) -> int:
+        recent = list((await db.execute(
+            select(VideoSource).where(VideoSource.discovery_method == STORY).order_by(VideoSource.id.desc()).limit(150)
+        )).scalars())
+        avoid = list(dict.fromkeys(t for s in recent for t in (s.title, (s.raw_metadata or {}).get("topic")) if t))
+        kinds = [k for k in (channel.story_types or []) if k in stories.STORY_TYPES] or list(stories.STORY_TYPES)
+        made_here = sum(1 for s in recent if (s.raw_metadata or {}).get("channel_id") == channel.id)
+
+        story = None
+        for offset in range(len(kinds)):  # rotate, and move on when a kind has nothing suitable today
+            story = await stories.write_story(kinds[(made_here + offset) % len(kinds)], channel.topic or "", avoid)
+            if story:
+                break
+        if not story:
+            raise RuntimeError("No suitable story was found this time.")
+
+        name = f"story_{uuid.uuid4().hex[:12]}"
+        path = Path(settings.EXPORT_DIR).resolve() / f"{name}.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        length = await stories.make_story_video(story, channel.voice or "", path)
+        source = await cls._add_source(
+            db, name, story.title, story.description, STORY, "https://www.pexels.com", length,
+            {"channel_id": channel.id, "topic": story.topic, "kind": story.kind, "hashtags": story.hashtags},
+            attribution=story.credit or None, license_note="Original AI-written script and voice; Pexels License footage.",
+        )
+        clip = CandidateClip(
+            source_id=source.id, start_time=0, end_time=length, duration_seconds=length,
+            title_suggestion=story.title, overall_score=80, status="produced",
+        )
+        db.add(clip)
+        await db.flush()
+        job = await cls._save_video(db, clip, path)
+        await ChannelService.schedule_render(db, job, [channel.id])
+        return 1
+
+    @staticmethod
+    async def _add_source(
+        db: AsyncSession, key: str, title: str, description: str, method: str, url: str, length: float,
+        metadata: Dict[str, Any], attribution: Optional[str], license_note: str,
+    ) -> VideoSource:
+        source = VideoSource(
+            video_id=key, title=title[:512], description=description, source_url=url[:1024],
+            duration_seconds=int(length), discovery_method=method, raw_metadata=metadata,
+        )
+        db.add(source)
+        await db.flush()
+        db.add(RightsRecord(
+            source_id=source.id, permission_status="authorized", commercial_use_allowed=True,
+            attribution_required=bool(attribution), attribution_text=(attribution or "")[:512] or None,
+            license_documentation=license_note, verified_by="autopilot", verified_at=datetime.now(timezone.utc),
+        ))
+        await db.commit()
+        return source
+
+    @staticmethod
+    async def _save_video(db: AsyncSession, clip: CandidateClip, path: Path) -> RenderJob:
+        report = await asyncio.to_thread(QualityControlService.inspect_media_file, str(path))
+        if not report.is_valid:
+            raise RuntimeError(f"The video failed its quality check: {'; '.join(report.rejection_reasons)}")
+        thumb = path.with_suffix(".jpg")
+        await asyncio.to_thread(
+            subprocess.run,
+            [settings.get_ffmpeg_executable(), "-y", "-ss", "0.5", "-i", str(path), "-vframes", "1", str(thumb)],
+            capture_output=True, timeout=60,
+        )
+        job = RenderJob(
+            candidate_id=clip.id, source_id=clip.source_id, status="completed", progress_pct=100,
+            output_file_path=str(path), thumbnail_path=str(thumb) if thumb.exists() else None,
+            resolution=f"{stories.WIDTH}x{stories.HEIGHT}", layout_style="story", has_burned_subtitles=True,
+        )
+        db.add(job)
+        await db.flush()
+        job.storage_key, job.storage_url, job.thumbnail_storage_key = (
+            await PersistentStorageService.upload_render_artifacts(job, str(path), str(thumb))
+        )
+        await db.commit()
+        return job
+
+    # ---------------- Clips ----------------
+
+    @classmethod
+    async def _add_clips(cls, db: AsyncSession, channel: Channel, wanted: int) -> int:
+        used: Set[str] = set((await db.execute(
+            select(VideoSource.video_id).where(VideoSource.discovery_method == CLIP)
+        )).scalars())
+        with tempfile.TemporaryDirectory() as tmp:
+            topics = [t.strip() for t in channel.topic.split(",") if t.strip()]
+            turn = await cls._sources_made(db, channel)
+            problem: Optional[Exception] = None
+            for offset in range(min(len(topics), 3)):  # a topic with nothing new must not stop the channel
+                try:
+                    video, path, moments = await clips.find_moments(
+                        topics[(turn + offset) % len(topics)], used, wanted, Path(tmp)
+                    )
+                    break
+                except AIError:
+                    raise
+                except RuntimeError as exc:
+                    problem = exc
+            else:
+                raise problem or SetupError("Give the channel a topic.")
+            source = await cls._add_source(
+                db, video.key, video.title, video.credit, CLIP, video.page_url, video.duration,
+                {"channel_id": channel.id, "license": video.license},
+                attribution=video.credit, license_note=f"{video.license}, recorded on {video.page_url}",
+            )
+            source.local_video_path = str(path)
+            made, last_error = 0, None
+            try:
+                for moment in moments:
+                    clip = CandidateClip(
+                        source_id=source.id, start_time=moment.start, end_time=moment.end,
+                        duration_seconds=round(moment.end - moment.start, 2), title_suggestion=moment.title,
+                        overall_score=80, status="approved",
+                    )
+                    db.add(clip)
+                    await db.commit()
+                    try:
+                        job = await ProductionService.execute_render(db, clip.id, RenderSettingsInput(
+                            resolution="1080x1920", preset="fast", crf=20, hook_text=moment.hook,
+                        ))
+                        await ChannelService.schedule_render(db, job, [channel.id])
+                        made += 1
+                    except Exception as exc:
+                        last_error = exc
+                        logger.warning(f"[Autopilot] A clip from '{video.title}' failed: {exc}")
+            finally:
+                source.local_video_path = None  # the download is temporary
+                await db.commit()
+        if not made:
+            raise RuntimeError(f"The clips could not be made: {last_error}")
+        return made
+
+    @staticmethod
+    async def _sources_made(db: AsyncSession, channel: Channel) -> int:
+        rows = await db.execute(select(VideoSource.raw_metadata).where(VideoSource.discovery_method == CLIP))
+        return sum(1 for meta in rows.scalars() if (meta or {}).get("channel_id") == channel.id)
+
+    # ---------------- Free storage ----------------
+
+    @staticmethod
+    async def _free_storage(db: AsyncSession) -> None:
+        """Delete cloud copies of automatic videos two weeks after their last post, to stay in the free tier."""
+        pending = select(PublishSchedule.render_job_id).where(
+            PublishSchedule.status.in_(("awaiting_approval", "scheduled", "publishing", "failed"))
+        )
+        old = (
+            select(PublishSchedule.render_job_id)
+            .where(PublishSchedule.status == "published")
+            .group_by(PublishSchedule.render_job_id)
+            .having(func.max(PublishSchedule.updated_at) < datetime.now(timezone.utc) - KEEP_POSTED_FOR)
+        )
+        rows = await db.execute(
+            select(RenderJob)
+            .join(VideoSource, VideoSource.id == RenderJob.source_id)
+            .where(
+                VideoSource.discovery_method.in_((STORY, CLIP)), RenderJob.storage_key.is_not(None),
+                RenderJob.id.in_(old), RenderJob.id.not_in(pending),
+            )
+            .limit(100)
+        )
+        for job in rows.scalars():
+            result = await PersistentStorageService.cleanup_render_artifacts(job)
+            if result["video_deleted"]:
+                job.storage_key = job.storage_url = job.thumbnail_storage_key = None
+                job.status = "archived"
+        await db.commit()

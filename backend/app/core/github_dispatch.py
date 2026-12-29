@@ -14,7 +14,12 @@ from app.core.logging import logger
 
 
 async def dispatch_render_workflow(batch_id: str) -> tuple[bool, str]:
-    """Dispatches render_pipeline.yml via GitHub REST API if PAT is configured.
+    """Start the render workflow for one batch."""
+    return await dispatch_workflow("render_pipeline.yml", {"batch_id": batch_id})
+
+
+async def dispatch_workflow(workflow: str, inputs: dict) -> tuple[bool, str]:
+    """Starts a workflow via GitHub REST API if PAT is configured.
     
     Returns (success: bool, message: str).
     """
@@ -28,7 +33,7 @@ async def dispatch_render_workflow(batch_id: str) -> tuple[bool, str]:
         logger.error(f"[GitHub Dispatch] {msg}")
         return False, msg
 
-    url = f"https://api.github.com/repos/{settings.GITHUB_REPOSITORY}/actions/workflows/render_pipeline.yml/dispatches"
+    url = f"https://api.github.com/repos/{settings.GITHUB_REPOSITORY}/actions/workflows/{workflow}/dispatches"
     headers = {
         "Accept": "application/vnd.github.v3+json",
         "Authorization": f"Bearer {settings.GITHUB_WORKFLOW_PAT}",
@@ -37,9 +42,7 @@ async def dispatch_render_workflow(batch_id: str) -> tuple[bool, str]:
     }
     payload = json.dumps({
         "ref": "main",
-        "inputs": {
-            "batch_id": batch_id,
-        },
+        "inputs": inputs,
     }).encode("utf-8")
 
     req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
@@ -47,7 +50,7 @@ async def dispatch_render_workflow(batch_id: str) -> tuple[bool, str]:
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             if resp.status in (204, 200, 201):
-                msg = f"Successfully dispatched HD render workflow for batch '{batch_id}' to {settings.GITHUB_REPOSITORY}."
+                msg = f"Started {workflow} on {settings.GITHUB_REPOSITORY}."
                 logger.info(f"[GitHub Dispatch] {msg}")
                 return True, msg
             msg = f"Unexpected GitHub API response status: {resp.status}"

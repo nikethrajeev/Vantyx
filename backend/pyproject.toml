@@ -26,6 +26,8 @@ dependencies = [
 [project.optional-dependencies]
 # Free on-device speech recognition for captions. Needed where videos render, not on the web server.
 captions = ["faster-whisper>=1.0.3"]
+# Everything the automatic video maker needs, including the free AI voice
+autopilot = ["faster-whisper>=1.0.3", "kokoro-onnx>=0.7.0"]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
@@ -50,3 +52,7 @@ filterwarnings = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.ruff.lint]
+# Real mistakes only: broken syntax and undefined names. Style is not enforced.
+select = ["E9", "F63", "F7", "F82"]

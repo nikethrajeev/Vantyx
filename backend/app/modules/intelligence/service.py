@@ -185,7 +185,7 @@ class GeminiAIProvider(AIProviderInterface):
     
     AUDIT DISCLOSURE:
     This provider transmits video metadata (title, duration, scene cut hints) within
-    a structured JSON prompt to `gemini-2.5-flash:generateContent`. It does NOT currently
+    a structured JSON prompt to Gemini. It does NOT currently
     upload video file binaries or video frames to the Gemini Files API.
     Full multimodal video-frame ingestion is pending native Files API integration.
     """
@@ -222,7 +222,7 @@ class GeminiAIProvider(AIProviderInterface):
             "speech_transcript (string or null), action_intensity (0.0 to 1.0), excitement_score (0.0 to 1.0), tags (list of strings)."
         )
 
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent"
         headers = {
             "x-goog-api-key": self.api_key.strip(),
             "Content-Type": "application/json",
@@ -480,7 +480,7 @@ class IntelligenceService:
             job.raw_result = {
                 "provider_used": final_provider,
                 "ai_active": ai_is_active,
-                "ai_model": "gemini-2.5-flash" if ai_is_active else None,
+                "ai_model": settings.GEMINI_MODEL if ai_is_active else None,
                 "fallback_used": not ai_is_active,
                 "detection_method": "ffmpeg_visual_cuts" if (scene_cuts and len(scene_cuts) > 0) else "duration_partitioning",
                 "visual_cuts_detected": len(scene_cuts),
@@ -493,7 +493,7 @@ class IntelligenceService:
                     "audio_stream_found": has_audio_stream,
                     "audio_profile": track_audio_metrics.get("audio_profile", "no_audio") if track_audio_metrics else "media_unavailable",
                     "speech_transcription": False,
-                    "gameplay_event_recognition": ai_is_active,
+                    "gameplay_event_recognition": False,
                     "moment_scoring": True,
                 },
                 "scene_count": len(scene_data_list),

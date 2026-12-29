@@ -33,7 +33,8 @@ async def _file_chunks(path: str, size: int = 1024 * 1024) -> AsyncIterator[byte
 
 
 async def publish_youtube(
-    access_token: str, path: str, title: str, description: str, tags: list[str], visibility: str
+    access_token: str, path: str, title: str, description: str, tags: list[str], visibility: str,
+    ai_generated: bool = False,
 ) -> PublishResult:
     size = os.path.getsize(path)
     metadata = {
@@ -43,7 +44,11 @@ async def publish_youtube(
             "tags": tags,
             "categoryId": "20",  # Gaming
         },
-        "status": {"privacyStatus": visibility, "selfDeclaredMadeForKids": False},
+        "status": {
+            "privacyStatus": visibility,
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": ai_generated,
+        },
     }
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -176,14 +181,21 @@ class InstagramClient:
         return body["access_token"], cls._expiry(body)
 
     @classmethod
-    async def publish_reel(cls, token: str, user_id: str, video_url: str, caption: str) -> PublishResult:
+    async def publish_reel(
+        cls, token: str, user_id: str, video_url: str, caption: str, ai_generated: bool = False
+    ) -> PublishResult:
         base = f"{cls.GRAPH}/{settings.INSTAGRAM_API_VERSION}"
         headers = {"Authorization": f"Bearer {token}"}
         async with httpx.AsyncClient(timeout=30.0, headers=headers) as client:
             container = cls._json(
                 await client.post(
                     f"{base}/{user_id}/media",
-                    json={"media_type": "REELS", "video_url": video_url, "caption": caption},
+                    json={
+                        "media_type": "REELS",
+                        "video_url": video_url,
+                        "caption": caption,
+                        "is_ai_generated": ai_generated,
+                    },
                 ),
                 "upload",
             )["id"]

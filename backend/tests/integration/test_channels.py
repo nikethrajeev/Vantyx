@@ -143,7 +143,7 @@ async def test_each_youtube_channel_uses_its_own_login(async_client, async_db_se
     db = async_db_session
     sent = []
 
-    async def fake_upload(token, path, title, description, tags, visibility):
+    async def fake_upload(token, path, title, description, tags, visibility, ai_generated=False):
         sent.append((token, visibility))
         return PublishResult(f"vid{len(sent)}", "https://youtube.com/shorts/x")
 
@@ -187,7 +187,7 @@ async def test_instagram_gets_a_temporary_link_and_refreshes_its_login(
     async def refresh(token):
         return "new", datetime.now(timezone.utc) + timedelta(days=60)
 
-    async def publish(token, user_id, url, caption):
+    async def publish(token, user_id, url, caption, ai_generated=False):
         sent.append((token, user_id, url, caption))
         return PublishResult("9", "https://instagram.com/reel/9")
 

@@ -6,7 +6,12 @@ import { getRenderStreamUrl } from '@/lib/api';
 
 const channel = {
   id: 1, platform: 'instagram', name: 'Clips IG', hashtags: '', slots: ['09:00'], auto_approve: false,
-  visibility: 'public', is_active: true, is_connected: false, handle: null, is_mock: true,
+  visibility: 'public', is_active: true, is_connected: false, handle: null, is_mock: true, content_mode: 'stories', topic: null, story_types: ['horror'],
+  voice: 'am_michael',
+};
+const autopilot = {
+  setup: [{ name: 'Google AI key', ready: false, help: 'x' }], voices: { am_michael: 'Michael' }, can_start: false,
+  last_run_at: '2027-01-01T03:30:00', last_run_status: 'problems', videos_made: 2, problems: ['Clips IG: no footage'],
 };
 const item = {
   id: 7, channel_id: 1, channel_name: 'Clips IG', platform: 'instagram', render_job_id: 3, title: 'Vault Escape',
@@ -23,11 +28,13 @@ describe('ChannelsView', () => {
     const calls: string[] = [];
     global.fetch = vi.fn((url: any, init?: any) => {
       if (init?.method) calls.push(`${init.method} ${url} ${init.body ?? ''}`.trim());
-      return url.endsWith('/channels') ? json([channel]) : url.endsWith('/queue') ? json([item]) : json(item);
+      return url.endsWith('/autopilot') ? json(autopilot) : url.endsWith('/channels') ? json([channel]) : url.endsWith('/queue') ? json([item]) : json(item);
     }) as any;
     render(<ChannelsView />);
     const title = await screen.findByLabelText('Title');
-    expect(screen.getByText(/Fri, 1 Jan.*9:00/i)).toBeInTheDocument();
+    expect(screen.getByText(/Instagram · Fri, 1 Jan.*9:00/i)).toBeInTheDocument();
+    expect(screen.getByText(/made 2 videos/)).toBeInTheDocument();
+    expect(screen.getByText('Clips IG: no footage')).toBeInTheDocument();
     fireEvent.change(title, { target: { value: 'Better title' } });
     fireEvent.click(screen.getByText('Approve'));
     await waitFor(() => expect(calls).toHaveLength(2));

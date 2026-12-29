@@ -45,7 +45,7 @@ def get_async_engine() -> AsyncEngine:
                 max_overflow=settings.DB_MAX_OVERFLOW,
                 pool_timeout=settings.DB_POOL_TIMEOUT,
                 pool_pre_ping=True,
-                connect_args={"timeout": 2.0},
+                connect_args={"timeout": 20.0},  # free databases sleep and need time to wake,
             )
     return _async_engine
 
@@ -169,6 +169,10 @@ async def init_db() -> None:
             ("publish_schedules", "channel_id", "INTEGER REFERENCES channels(id) ON DELETE SET NULL"),
             ("publish_schedules", "platform", "VARCHAR(16) DEFAULT 'youtube' NOT NULL"),
             ("intake_batches", "channel_ids", "JSON"),
+            ("channels", "content_mode", "VARCHAR(16) DEFAULT 'manual' NOT NULL"),
+            ("channels", "topic", "VARCHAR(300)"),
+            ("channels", "story_types", "JSON"),
+            ("channels", "voice", "VARCHAR(32)"),
         ]
         for table, col_name, col_def in channel_cols:
             if "sqlite" in settings.async_database_url:

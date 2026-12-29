@@ -1,6 +1,8 @@
 import { request } from '@/lib/api';
 
 export type Platform = 'youtube' | 'instagram';
+export type ContentMode = 'manual' | 'clips' | 'stories';
+export type StoryType = 'news' | 'drama' | 'horror' | 'facts';
 export type Visibility = 'public' | 'unlisted' | 'private';
 
 export interface ChannelSettings {
@@ -9,6 +11,20 @@ export interface ChannelSettings {
   slots: string[];
   auto_approve: boolean;
   visibility: Visibility;
+  content_mode: ContentMode;
+  topic: string | null;
+  story_types: StoryType[] | null;
+  voice: string | null;
+}
+
+export interface AutopilotStatus {
+  setup: { name: string; ready: boolean; help: string }[];
+  voices: Record<string, string>;
+  can_start: boolean;
+  last_run_at: string | null;
+  last_run_status: 'running' | 'ok' | 'problems' | null;
+  videos_made: number;
+  problems: string[];
 }
 
 export interface Channel extends ChannelSettings {
@@ -46,6 +62,9 @@ export const updateChannel = (id: number, data: Partial<ChannelSettings & { is_a
 export const deleteChannel = (id: number) => send<void>(`/${id}`, 'DELETE');
 export const connectChannel = (id: number) => send<{ auth_url: string }>(`/${id}/connect`, 'POST');
 export const disconnectChannel = (id: number) => send<Channel>(`/${id}/disconnect`, 'POST');
+
+export const getAutopilot = () => request<AutopilotStatus>(`${BASE}/autopilot`);
+export const startAutopilot = () => send<{ message: string }>('/autopilot/start', 'POST');
 
 export const listQueue = () => request<QueueItem[]>(`${BASE}/queue`);
 export const queueVideo = (renderJobId: number, channelIds: number[]) =>

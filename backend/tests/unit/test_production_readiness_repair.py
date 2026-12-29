@@ -114,7 +114,7 @@ async def test_r2_upload_and_distribution_retrieval_handoff(monkeypatch, tmp_pat
 
 @pytest.mark.asyncio
 async def test_gemini_provider_uses_header_auth_and_never_leaks_key_in_url(monkeypatch):
-    """Verify Gemini provider invokes gemini-2.5-flash with x-goog-api-key header (not URL query string)."""
+    """Verify Gemini provider invokes the configured model with x-goog-api-key header (not URL query string)."""
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
     assert isinstance(IntelligenceService.get_provider(), HeuristicAIProvider)
 
@@ -154,7 +154,7 @@ async def test_gemini_provider_uses_header_auth_and_never_leaks_key_in_url(monke
         scenes = await provider.analyze_video(source, scene_cuts=[10.0, 36.0, 80.0])
 
     assert "key=" not in captured["url"]
-    assert captured["url"].endswith("/models/gemini-2.5-flash:generateContent")
+    assert captured["url"].endswith(f"/models/{settings.GEMINI_MODEL}:generateContent")
     assert captured["headers"].get("x-goog-api-key") == "AIza_test_header_key_12345"
     assert provider.last_used_provider == "gemini"
     assert len(scenes) == 1

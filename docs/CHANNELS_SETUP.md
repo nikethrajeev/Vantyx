@@ -1,69 +1,87 @@
-# Setting up your channels
+# Setting up VANTYX online
 
-Everything here is free. VANTYX starts in **practice mode**: it goes through every step but posts nothing until you turn practice mode off.
+Everything here is free. Once it is set up, no computer of yours has to be on:
 
-## 1. Lock the app (needed online)
+- **GitHub Actions** makes videos 4 times a day and posts due videos about every 15 minutes.
+- **Render** runs the dashboard. It may sleep, and posting still works.
 
-In the Render dashboard, set:
+VANTYX starts in **practice mode**: it does everything except really post. You turn that off in step 7.
 
-| Setting | Value |
+## Where the settings go
+
+| Place | Where |
 |---|---|
-| `OWNER_PASSWORD` | Your password, 12 or more characters |
-| `SECRET_KEY` | A random value, 32 or more characters |
-| `CRON_SECRET` | Another random value |
+| **Render** | Your service > Environment |
+| **GitHub secret** | Repository > Settings > Secrets and variables > Actions > Secrets |
+| **GitHub variable** | Same page, Variables tab |
 
-Without the password, the online app refuses every request. On your own PC you can leave it empty.
+Never put keys in a file, a chat or a screenshot. The repository is public.
 
-## 2. YouTube
+## 1. Password and security keys
 
-1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and turn on **YouTube Data API v3**.
-2. Create an OAuth client of type **Web application**. Add this redirect address:
-   `https://<your-render-app>/api/v1/distribution/oauth/callback`
-3. Set `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` in Render.
-4. On the OAuth consent screen, set the publishing status to **In production**. If it stays on *Testing*, Google signs you out every 7 days.
-5. In VANTYX, open **Channels > Add channel**, then press **Connect**. Repeat for each YouTube channel.
+| Name | Render | GitHub secret | Value |
+|---|---|---|---|
+| `OWNER_PASSWORD` | yes | no | Your password, 12 or more characters |
+| `SECRET_KEY` | yes | yes | Random, 32 or more characters |
+| `TOKEN_ENCRYPTION_KEY` | yes | yes | Random, 32 or more characters |
+| `DATABASE_URL`, `DATABASE_SYNC_URL` | yes | yes | Already in Render: copy them to GitHub |
 
-Google allows 100 uploads a day for one project, shared by all your YouTube channels.
+`SECRET_KEY` and `TOKEN_ENCRYPTION_KEY` must be **exactly the same** in both places. If Render already has them, copy those. To make a new one, run this twice:
 
-## 3. Instagram
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
 
-1. Switch each Instagram account to **Creator** or **Business** (free, in the Instagram app).
-2. In [Meta for Developers](https://developers.facebook.com/), create an app and add **Instagram > API setup with Instagram login**.
-3. Add each of your Instagram accounts to the app. Accounts you own don't need Meta's app review.
-4. Add this redirect address:
-   `https://<your-render-app>/api/v1/channels/instagram/callback`
-5. Set `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` and `INSTAGRAM_REDIRECT_URI` in Render.
-6. In VANTYX, add an Instagram channel and press **Connect**.
+In Render, also set `GITHUB_REPOSITORY` to `nikethrajeev/Vantyx`, because the repository's address changed.
 
-Instagram allows 100 posts a day for each account. It downloads videos from a link, so **cloud storage (step 4) is required**.
+## 2. AI key
+
+Get a free key at [Google AI Studio](https://aistudio.google.com/apikey). Add it as `GEMINI_API_KEY` in Render and as a GitHub secret.
+
+## 3. Stock footage key
+
+Get a free key at [Pexels](https://www.pexels.com/api/). Add it as `PEXELS_API_KEY` in Render and as a GitHub secret.
 
 ## 4. Video storage
 
-Backblaze B2 gives 10 GB free without a card. Create a **private** bucket and an application key, then set these in Render **and** in GitHub (Settings > Secrets and variables > Actions):
+[Backblaze B2](https://www.backblaze.com/cloud-storage) gives 10 GB free. Create a **private** bucket and an application key.
 
-| Name | In GitHub, add it as |
-|---|---|
-| `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Secret |
-| `S3_BUCKET_NAME`, `S3_REGION` | Variable |
+| Name | Render | GitHub |
+|---|---|---|
+| `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | yes | secret |
+| `S3_BUCKET_NAME`, `S3_REGION` | yes | variable |
 
-## 5. Posting on time
+Automatic videos are deleted from storage two weeks after they are posted. They stay on YouTube and Instagram.
 
-Render's free server sleeps, so something has to wake it. On [cron-job.org](https://cron-job.org/) (free), create a job every 5 minutes:
+## 5. YouTube
 
-- Address: `https://<your-render-app>/api/v1/distribution/publish-due?background=true`
-- Method: `POST`
-- Header: `X-Cron-Secret: <your CRON_SECRET>`
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and turn on **YouTube Data API v3**.
+2. Create an OAuth client of type **Web application** with this redirect address:
+   `https://vantyx-xni7.onrender.com/api/v1/distribution/oauth/callback`
+3. Add `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` in Render and as GitHub secrets.
+4. On the OAuth consent screen, set the publishing status to **In production**. If it stays on *Testing*, Google signs you out every 7 days.
 
-## 6. Go live
+Google allows 100 uploads a day, shared by all your YouTube channels.
 
-Try one video in practice mode first. Then set `MOCK_YOUTUBE_PUBLISHING=false` and/or `MOCK_INSTAGRAM_PUBLISHING=false` in Render. Channels ask for your approval on every video unless you tick **Post without asking me first**.
+## 6. Instagram
 
-## Captions
+1. Switch each account to **Creator** or **Business** (free, in the Instagram app).
+2. In [Meta for Developers](https://developers.facebook.com/), create an app and add **Instagram > API setup with Instagram login**.
+3. Add your Instagram accounts to the app, and this redirect address:
+   `https://vantyx-xni7.onrender.com/api/v1/channels/instagram/callback`
+4. Add `INSTAGRAM_APP_ID` and `INSTAGRAM_APP_SECRET` in Render and as GitHub secrets.
 
-Captions use free speech recognition on the machine that makes the video. GitHub Actions installs it automatically. On your PC:
+## 7. Add channels and go live
 
-```powershell
-pip install -e "backend[captions]"
-```
+1. Open VANTYX > **Channels** > **Add channel**. Choose *Automatic AI stories* or *Automatic clips*, then press **Connect**.
+2. In GitHub > **Actions** > **Autopilot - make videos**, press **Run workflow**. Watch the results on the Channels page.
+3. When you like them, set `MOCK_YOUTUBE_PUBLISHING` and `MOCK_INSTAGRAM_PUBLISHING` to `false`, **both** as GitHub variables and in Render.
 
-The first video downloads the speech model once. Clips where nobody talks get no captions.
+## Good to know
+
+- **News** uses only headlines and Wikipedia text, and skips deaths, crime, politics and health. AI can still get things wrong, so look at your channel now and then.
+- **Drama and horror** are labelled as fiction, and all stories are marked as AI-made on YouTube and Instagram.
+- **Clips** come only from CC BY, CC0 and public-domain videos on Wikimedia Commons, with the creator credited.
+- **Money:** YouTube can refuse to pay channels whose videos look mass-produced. Fewer, better videos are safer than many similar ones.
+- **GitHub pauses schedules** after 60 days without activity in the repository. It emails you first, and one click turns them back on.
+- If a run makes no videos at all, GitHub emails you. The reason is also shown on the Channels page.

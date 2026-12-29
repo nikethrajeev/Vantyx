@@ -7,10 +7,12 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.logging import logger
 from app.db.models.intake import IntakeBatchItem
+from app.db.models.source import VideoSource
 from app.db.session import get_db
 from app.modules.discovery.service import DiscoveryService
 from app.modules.discovery.creator_oauth_service import CreatorOAuthService

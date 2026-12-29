@@ -1,10 +1,14 @@
 """Discovered Video Source Catalog Model."""
 
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.db.models.creator import Creator
+    from app.db.models.rights import RightsRecord
 
 
 class VideoSource(Base, TimestampMixin):

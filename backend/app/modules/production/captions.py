@@ -7,6 +7,7 @@ invented: if the package is missing or nobody speaks, the video simply has no ca
 import re
 import subprocess
 import tempfile
+import wave
 from functools import lru_cache
 from pathlib import Path
 from typing import List, NamedTuple, Optional
@@ -49,6 +50,8 @@ def transcribe_words(media_path: str, start: float, end: float) -> List[Word]:
     """Return the words spoken in a clip, timed from the clip's start."""
     if not is_transcription_available():
         return []
+    import numpy as np
+
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "speech.wav"
         subprocess.run(
@@ -56,8 +59,10 @@ def transcribe_words(media_path: str, start: float, end: float) -> List[Word]:
              "-i", media_path, "-vn", "-ac", "1", "-ar", "16000", str(wav)],
             capture_output=True, timeout=120, check=True,
         )
+        with wave.open(str(wav), "rb") as f:
+            samples = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").astype(np.float32) / 32768
         # The voice filter stops Whisper inventing words over music and gunfire
-        segments, _ = _model().transcribe(str(wav), word_timestamps=True, vad_filter=True)
+        segments, _ = _model().transcribe(samples, word_timestamps=True, vad_filter=True)
         return [
             Word(w.start, w.end, w.word.strip())
             for segment in segments

@@ -8,7 +8,7 @@ and YouTube Data API v3 video uploads with verifiable mock mode.
 import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 from sqlalchemy import select
