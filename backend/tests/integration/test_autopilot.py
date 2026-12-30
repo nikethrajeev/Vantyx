@@ -1,5 +1,6 @@
 """Automatic story and clip channels. AI, voice and downloads are replaced; everything else is real."""
 
+import asyncio
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,7 +18,7 @@ from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
 from app.db.session import get_async_engine
-from app.modules.autopilot import clips, footage, llm, sources, stories
+from app.modules.autopilot import clips, footage, llm, service, sources, stories
 from app.modules.autopilot.clips import Moment, parse_moments
 from app.modules.autopilot.llm import AIError
 from app.modules.autopilot.service import Autopilot
@@ -399,3 +400,55 @@ async def test_a_whole_story_video_is_assembled(monkeypatch, tmp_path):
     report = QualityControlService.inspect_media_file(str(target))
     assert report.is_valid, report.rejection_reasons
     assert (report.width, report.height) == (1080, 1920) and report.duration_seconds == pytest.approx(12, abs=0.2)
+
+
+async def test_the_outside_timer_starts_a_run_only_when_needed(async_db_session, monkeypatch):
+    db = async_db_session
+    started = []
+
+    async def dispatch(workflow, inputs):
+        started.append(workflow)
+        return True, "ok"
+
+    monkeypatch.setattr("app.core.github_dispatch.dispatch_workflow", dispatch)
+    monkeypatch.setattr(settings, "GITHUB_REPOSITORY", "a/b")
+    monkeypatch.setattr(settings, "GITHUB_WORKFLOW_PAT", "p")
+    monkeypatch.setattr(service, "_last_start", None)
+
+    assert not await service.start_if_needed(db)  # no automatic channel
+    channel = await add_channel(db)
+    assert await service.start_if_needed(db)
+    assert not await service.start_if_needed(db)  # just started, even though no run is recorded yet
+    monkeypatch.setattr(service, "_last_start", None)
+    run = AutomationRun(problems=[])
+    db.add(run)
+    await db.commit()
+    assert not await service.start_if_needed(db)  # ran recently
+    run.created_at = datetime.now(timezone.utc) - timedelta(hours=6)
+    await db.commit()
+    channel.is_active = False
+    await db.commit()
+    assert not await service.start_if_needed(db)  # paused
+    channel.is_active = True
+    await db.commit()
+    assert await service.start_if_needed(db)
+    assert started == ["autopilot.yml"] * 2
+
+
+async def test_the_timer_address_publishes_and_starts_in_the_background(async_client, monkeypatch):
+    done = []
+
+    async def start(db):
+        done.append("start")
+
+    monkeypatch.setattr(service, "start_if_needed", start)
+    monkeypatch.setattr(settings, "OWNER_PASSWORD", "a long test password")
+    monkeypatch.setattr(settings, "CRON_SECRET", "timer")
+    url = "/api/v1/distribution/publish-due?background=true"
+    assert (await async_client.post(url)).status_code == 401
+    assert (await async_client.post(url, headers={"X-Cron-Secret": "timer"})).json() == {"accepted": True}
+    for _ in range(100):
+        if done:
+            break
+        await asyncio.sleep(0.02)
+    assert done == ["start"]

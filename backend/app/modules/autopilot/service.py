@@ -31,6 +31,8 @@ from app.schemas.production import RenderSettingsInput
 STORY, CLIP = "ai_story", "reusable_clip"
 KEEP_POSTED_FOR = timedelta(days=14)
 STALE_RUN = timedelta(hours=3)
+START_EVERY = timedelta(hours=5)
+_last_start: Optional[datetime] = None  # a new GitHub run takes minutes to appear in the database
 
 
 class SetupError(RuntimeError):
@@ -50,6 +52,33 @@ def missing_setup(channel: Channel) -> List[str]:
     if not ChannelService.is_mock(channel) and not channel.is_connected:
         missing.append("the channel's login (press Connect)")
     return missing
+
+
+async def start_if_needed(db: AsyncSession) -> bool:
+    """Start a video run on GitHub when one is due. Called by an outside timer, because GitHub's own is unreliable."""
+    global _last_start
+    now = datetime.now(timezone.utc)
+    if not (settings.GITHUB_REPOSITORY and settings.GITHUB_WORKFLOW_PAT):
+        return False
+    if _last_start and now - _last_start < timedelta(hours=1):
+        return False
+    last = (await db.execute(select(func.max(AutomationRun.created_at)))).scalar()
+    if last and now - (last if last.tzinfo else last.replace(tzinfo=timezone.utc)) < START_EVERY:
+        return False
+    channels = (await db.execute(
+        select(Channel).where(Channel.is_active.is_(True), Channel.content_mode != "manual")
+    )).scalars().all()
+    ahead = timedelta(hours=settings.AUTOPILOT_HOURS_AHEAD)
+    if not any([await ChannelService.count_free_slots(db, channel, ahead) for channel in channels]):
+        return False
+    from app.core.github_dispatch import dispatch_workflow
+
+    started, message = await dispatch_workflow("autopilot.yml", {})
+    if started:
+        _last_start = now
+    else:
+        logger.error(f"[Autopilot] Could not start a run: {message}")
+    return started
 
 
 class Autopilot:

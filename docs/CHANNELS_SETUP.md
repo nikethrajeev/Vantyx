@@ -74,6 +74,17 @@ Google allows 100 uploads a day, shared by all your YouTube channels.
 2. In GitHub > **Actions** > **Autopilot - make videos**, press **Run workflow**. Watch the results on the Channels page.
 3. When you like them, set `MOCK_YOUTUBE_PUBLISHING` and `MOCK_INSTAGRAM_PUBLISHING` to `false`, **both** as GitHub variables and in Render.
 
+## 8. The timer that makes it fully automatic
+
+GitHub's own timer skips many runs, so use a free outside timer such as [cron-job.org](https://cron-job.org/):
+
+- Address: `https://vantyx-xni7.onrender.com/api/v1/distribution/publish-due?background=true`
+- Method: `POST`, with the header `X-Cron-Secret` set to the `CRON_SECRET` value from Render
+- Times: minutes 0 and 2 of every hour. The first call wakes the free server, the second one does the work.
+
+Calling more often keeps the server awake all day and uses up Render's free hours, which all your services share.
+Each call posts due videos and starts a new video run when a channel needs one.
+
 ## Good to know
 
 - **News** uses only headlines and Wikipedia text, and skips deaths, crime, politics and health. AI can still get things wrong, so look at your channel now and then.

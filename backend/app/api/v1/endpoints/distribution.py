@@ -425,7 +425,7 @@ async def publish_video(
 )
 async def publish_due_schedules(
     request: Request,
-    background: bool = Query(False, description="Return at once and publish afterwards (use this from cron services)"),
+    background: bool = Query(False, description="Return at once, then publish and start a video run if needed (use this from cron services)"),
     db: AsyncSession = Depends(get_db),
 ):
     """Executes publishing uploads that are currently due according to IST time slots.
@@ -463,6 +463,9 @@ async def _publish_due_in_background() -> None:
     try:
         async with get_async_session_maker()() as db:
             await _publish_due(db)
+            from app.modules.autopilot.service import start_if_needed
+
+            await start_if_needed(db)
     except Exception as exc:
         logger.error(f"[Publish-Due] Background run failed: {exc}")
 
