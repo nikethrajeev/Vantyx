@@ -560,3 +560,62 @@ def test_the_description_is_only_a_teaser():
     assert stories.parse_story("horror", data, []).description == "Who knocked? See"
     del data["description"]
     assert stories.parse_story("horror", data, []).description.startswith("Line 0 word")
+
+
+# ---------------- Original videos about a channel's topic ----------------
+
+ARTICLE = (
+    "Intro. " + "word " * 100 + "\n\n\n== Development ==\n" + "made " * 100 + "\n\n\n=== Map ===\n" + "road " * 100
+    + "\n\n\n== Sales ==\n" + "sold " * 200 + "\n\n\n== Legacy ==\nshort\n"
+)
+
+
+async def test_topic_facts_come_from_article_parts(monkeypatch):
+    busy = [{"error": {"code": "too-busy"}}]
+
+    def handler(request):
+        if busy:
+            return httpx.Response(200, json=busy.pop())
+        if request.url.params.get("list") == "search":
+            assert request.url.params["srsearch"] == "GTA"
+            return httpx.Response(200, json={"query": {"search": [{"title": "Game A"}, {"title": "Game B"}, {"title": "List of games"}]}})
+        return httpx.Response(200, json={"query": {"pages": {"1": {"extract": ARTICLE}}}})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(sources.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(sources, "WIKI_WAITS", (0,))
+    found = await sources.topic_material("GTA")
+    assert sorted(m.topic for m in found) == ["Game A", "Game A: Development", "Game B", "Game B: Development"]
+    development = next(m for m in found if m.topic == "Game A: Development")
+    assert "road" in development.text and "=" not in development.text
+
+
+async def test_a_topic_channel_writes_from_facts_about_its_topic(monkeypatch):
+    asked = []
+
+    async def material(topic):
+        asked.append(topic)
+        return [Material("Old", "x", "c"), Material("Game A: Development", "They mapped a whole city.", "c")]
+
+    async def ask(prompt, **kwargs):
+        asked.append(prompt)
+        scenes = [{"line": "word " * 11, "shots": ["city night"]} for _ in range(6)]
+        return {"item": 1, "title": "T", "hook": "H", "scenes": scenes}
+
+    monkeypatch.setattr(sources, "topic_material", material)
+    monkeypatch.setattr(stories, "ask_json", ask)
+    story = await stories.write_story("topic", "GTA, ", ["old"])
+    assert asked[0] == "GTA" and story.topic == "Game A: Development"
+    assert "They mapped a whole city." in asked[1] and "never claim to show the real thing" in asked[1]
+    assert "film or brand, because" not in asked[1]
+
+
+async def test_a_topic_channel_needs_a_topic(async_db_session, fake_stories):
+    await add_channel(async_db_session, story_types=["topic"], slots=["12:00"])
+    run = await Autopilot.run(async_db_session)
+    assert run.videos_made == 0 and "a topic for the channel" in run.problems[0]
+    await async_db_session.execute(delete(Channel))
+    await async_db_session.commit()
+    await add_channel(async_db_session, story_types=["topic"], topic="GTA", slots=["12:00"])
+    assert (await Autopilot.run(async_db_session)).videos_made >= 1
+    assert set(fake_stories) == {"topic"}

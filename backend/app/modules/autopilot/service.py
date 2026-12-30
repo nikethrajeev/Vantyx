@@ -46,7 +46,8 @@ def missing_setup(channel: Channel) -> List[str]:
         missing.append("GEMINI_API_KEY")
     if channel.content_mode == "stories" and not settings.PIXABAY_API_KEY:
         missing.append("PIXABAY_API_KEY")
-    if channel.content_mode == "clips" and not (channel.topic or "").strip():
+    only_topic = channel.content_mode == "stories" and channel.story_types == ["topic"]
+    if (channel.content_mode == "clips" or only_topic) and not (channel.topic or "").strip():
         missing.append("a topic for the channel")
     if settings.is_production and not PersistentStorageService.is_cloud_storage_configured():
         missing.append("cloud storage keys")
@@ -173,7 +174,10 @@ class Autopilot:
             select(VideoSource).where(VideoSource.discovery_method == STORY).order_by(VideoSource.id.desc()).limit(150)
         )).scalars())
         avoid = list(dict.fromkeys(t for s in recent for t in (s.title, (s.raw_metadata or {}).get("topic")) if t))
-        kinds = [k for k in stories.STORY_TYPES if not channel.story_types or k in channel.story_types]
+        kinds = [
+            k for k in stories.STORY_TYPES
+            if (k in channel.story_types if channel.story_types else k != "topic") and (k != "topic" or channel.topic)
+        ]
         made_here = sum(1 for s in recent if (s.raw_metadata or {}).get("channel_id") == channel.id)
 
         # Commit before slow work: it hands the database connection back instead of leaving it to time out

@@ -100,6 +100,23 @@ describe('ChannelsView', () => {
     expect(screen.queryByLabelText('Title')).not.toBeInTheDocument();
   });
 
+  it('makes a new channel automatic about its own topic', async () => {
+    const calls: any[] = [];
+    global.fetch = vi.fn((url: any, init?: any) => {
+      if (init?.method) calls.push(JSON.parse(init.body));
+      return url.endsWith('/autopilot') ? json(autopilot) : url.endsWith('/channels') ? json(init?.method ? channel : []) : json([]);
+    }) as any;
+    render(<ChannelsView />);
+    fireEvent.click(await screen.findByText('Add channel'));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Space' } });
+    const topic = screen.getByLabelText('Topics, separated by commas');
+    expect(topic).toBeRequired();
+    fireEvent.change(topic, { target: { value: 'black holes' } });
+    fireEvent.submit(topic.closest('form')!);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ content_mode: 'stories', story_types: ['topic'], topic: 'black holes', auto_approve: true });
+  });
+
   it('never deletes a channel on the first press', async () => {
     const calls: string[] = [];
     global.fetch = vi.fn((url: any, init?: any) => {

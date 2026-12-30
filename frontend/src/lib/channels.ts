@@ -2,7 +2,7 @@ import { request } from '@/lib/api';
 
 export type Platform = 'youtube' | 'instagram';
 export type ContentMode = 'manual' | 'clips' | 'stories';
-export type StoryType = 'news' | 'drama' | 'horror' | 'facts';
+export type StoryType = 'news' | 'drama' | 'horror' | 'facts' | 'topic';
 export type Visibility = 'public' | 'unlisted' | 'private';
 
 export interface ChannelSettings {

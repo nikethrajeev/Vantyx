@@ -93,6 +93,13 @@ minutes, at most 1 GB). VANTYX looks at what works on that channel and what is p
 moments and cuts them into Shorts. They wait under **Needs you**: check them, change the title or the time, then press
 **Approve**. The uploaded video is deleted once its clips are made.
 
+## 10. Original videos about any topic
+
+Choose **Automatic original videos** with **True stories about the topic**, and type the topic in full, for example
+`Grand Theft Auto` instead of `GTA`. VANTYX takes real facts from Wikipedia, looks at which Shorts about the topic are
+popular, writes its own script and shows it over free stock footage. It never uses other people's videos, so the pictures
+are real-life scenes, not game or film footage.
+
 ## Good to know
 
 - **News** uses only headlines and Wikipedia text, and skips deaths, crime, politics and health. AI can still get things wrong, so look at your channel now and then.

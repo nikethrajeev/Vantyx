@@ -45,25 +45,26 @@ const PRIMARY = 'rounded bg-vantyx-accent px-3 py-1.5 text-xs font-medium text-v
 const EMPTY: ChannelSettings = {
   name: '',
   hashtags: '',
-  slots: ['09:00', '13:00', '17:00', '21:00'],
-  auto_approve: false,
+  slots: ['10:00', '19:00'],
+  auto_approve: true,
   visibility: 'public',
-  content_mode: 'manual',
+  content_mode: 'stories',
   topic: '',
-  story_types: ['news', 'drama', 'horror', 'facts'],
+  story_types: ['topic'],
   voice: 'am_michael',
 };
 
 const CONTENT: Record<ContentMode, string> = {
   manual: 'Only videos I add',
   clips: 'Automatic clips from free-to-reuse videos',
-  stories: 'Automatic AI stories',
+  stories: 'Automatic original videos',
 };
 const STORIES: Record<StoryType, string> = {
   news: 'Viral news and trends',
   drama: 'Drama',
   horror: 'Horror and mystery',
   facts: 'Amazing facts',
+  topic: 'True stories about the topic',
 };
 
 /** The date and time in India, the way a date-and-time field needs it. */
@@ -95,6 +96,8 @@ const ChannelForm: React.FC<{
   const [form, setForm] = useState<ChannelSettings>(channel ?? EMPTY);
   const [slots, setSlots] = useState(form.slots.join(', '));
   const set = (patch: Partial<ChannelSettings>) => setForm({ ...form, ...patch });
+  const needsTopic =
+    form.content_mode === 'clips' || (form.content_mode === 'stories' && (form.story_types ?? []).includes('topic'));
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -173,11 +176,11 @@ const ChannelForm: React.FC<{
       </label>
       {form.content_mode !== 'manual' && (
         <label>
-          {form.content_mode === 'clips' ? 'Topics, separated by commas' : 'Topic (optional)'}
+          {needsTopic ? 'Topics, separated by commas' : 'Topic (optional)'}
           <input
-            required={form.content_mode === 'clips'}
+            required={needsTopic}
             maxLength={300}
-            placeholder={form.content_mode === 'clips' ? 'space, wild animals, trains, volcanoes' : 'leave empty for anything'}
+            placeholder={needsTopic ? 'space, Grand Theft Auto, volcanoes' : 'leave empty for anything'}
             value={form.topic ?? ''}
             onChange={(e) => set({ topic: e.target.value })}
             className={INPUT}

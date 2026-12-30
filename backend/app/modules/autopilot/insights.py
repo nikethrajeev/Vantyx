@@ -18,7 +18,7 @@ from app.db.models.production import RenderJob
 from app.db.models.source import VideoSource
 
 API = "https://www.googleapis.com/youtube/v3"
-SEARCHES = {"drama": "family revenge story", "horror": "scary story", "facts": "amazing history facts"}
+SEARCHES = {"drama": "family revenge story", "horror": "scary story", "facts": "amazing history facts", "topic": ""}
 RECENT = timedelta(days=14)
 SETTLED = timedelta(hours=48)  # younger videos have not had a fair chance yet
 MIN_VIDEOS = 3  # per kind, before its average means anything

@@ -1,5 +1,7 @@
 """Finds story material and reusable footage from free, keyless or free-key services."""
 
+import asyncio
+import random
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -19,6 +21,12 @@ TRENDS = "https://trends.google.com/trending/rss?geo={region}"
 WIKI = "https://api.wikimedia.org/feed/v1/wikipedia/en"
 COMMONS = "https://commons.wikimedia.org/w/api.php"
 PIXABAY = "https://pixabay.com/api/videos/"
+WIKI_API = "https://en.wikipedia.org/w/api.php"
+WIKI_WAITS = (5, 15, 30)
+DULL_SECTIONS = re.compile(
+    r"references|notes|citations|see also|external links|further reading|bibliography|awards|accolades|reception|"
+    r"sales|track list|cast|soundtrack|filmography|discography|legal|lawsuit|controvers", re.IGNORECASE,
+)
 HT = "{https://trends.google.com/trending/rss}"
 
 # Share-alike, non-commercial and no-derivatives licenses do not fit edited channel videos
@@ -101,6 +109,45 @@ async def fact_material() -> List[Material]:
         if extracts:
             text = f"On this day in {event.get('year')}: {event['text']}\n" + "\n".join(extracts)
             found.append(Material(event["text"][:120], text, "Facts from Wikipedia"))
+    return found
+
+
+def article_sections(title: str, text: str) -> List[Material]:
+    """Each part of an article can become its own video, so one topic lasts for months."""
+    found = []
+    name = ""
+    for part in re.split(r"\n(?=== )", text):
+        heading = re.match(r"== *([^=].*?) *==\n", part)
+        name = heading[1] if heading else ""
+        body = re.sub(r"\n=+ .*? =+\n", "\n", part[heading.end():] if heading else part).strip()
+        if len(body) >= 400 and not DULL_SECTIONS.search(name):
+            found.append(Material(f"{title}: {name}" if name else title, body[:2500], f"Facts from Wikipedia: {title}"))
+    return found
+
+
+async def _ask_wikipedia(client: httpx.AsyncClient, **params: Any) -> Dict[str, Any]:
+    """Wikipedia reports being busy inside a normal answer, so look for that and wait."""
+    problem = ""
+    for wait in (*WIKI_WAITS, None):
+        data = await _get_json(client, WIKI_API, params={"action": "query", "format": "json", **params})
+        if "error" not in data:
+            return data.get("query", {})
+        problem = data["error"].get("code", "")
+        if wait is not None:
+            await asyncio.sleep(wait)
+    raise RuntimeError(f"Wikipedia is busy ({problem}).")
+
+
+async def topic_material(topic: str, articles: int = 6) -> List[Material]:
+    """Facts about a channel's own topic."""
+    found: List[Material] = []
+    async with httpx.AsyncClient(timeout=20.0, headers=AGENT) as client:
+        data = await _ask_wikipedia(client, list="search", srsearch=topic, srlimit=25, srnamespace=0)
+        titles = [h["title"] for h in data.get("search", []) if not re.match(r"(List|Outline|Index|Timeline) of ", h["title"])]
+        for title in random.sample(titles, min(articles, len(titles))):
+            data = await _ask_wikipedia(client, prop="extracts", explaintext=1, titles=title, redirects=1)
+            for article in data.get("pages", {}).values():
+                found += article_sections(title, article.get("extract") or "")
     return found
 
 
