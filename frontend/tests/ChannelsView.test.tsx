@@ -41,6 +41,22 @@ describe('ChannelsView', () => {
     expect(calls[0]).toBe('PATCH /api/v1/channels/queue/7 {"title":"Better title"}');
     expect(calls[1]).toBe('POST /api/v1/channels/queue/7/approve');
   });
+
+  it('never deletes a channel on the first press', async () => {
+    const calls: string[] = [];
+    global.fetch = vi.fn((url: any, init?: any) => {
+      if (init?.method) calls.push(`${init.method} ${url}`);
+      return url.endsWith('/autopilot') ? json(autopilot) : url.endsWith('/channels') ? json([channel]) : json([]);
+    }) as any;
+    render(<ChannelsView />);
+    fireEvent.click(await screen.findByText('Delete'));
+    expect(calls).toHaveLength(0);
+    fireEvent.click(screen.getByText('Keep it'));
+    expect(screen.queryByText('Delete Clips IG')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Delete'));
+    fireEvent.click(screen.getByText('Delete Clips IG'));
+    await waitFor(() => expect(calls).toEqual(['DELETE /api/v1/channels/1']));
+  });
 });
 
 describe('LoginGate', () => {

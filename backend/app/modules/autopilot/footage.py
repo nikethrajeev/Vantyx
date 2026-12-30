@@ -14,7 +14,7 @@ SHOT_SECONDS = 3.6
 OPTIONS_PER_SHOT = 4
 MAX_PICTURE_BYTES = 12 * 1024 * 1024  # Gemini accepts about 20 MB per request after encoding
 LETTERS = "ABCD"
-FALLBACKS = ("night sky", "city night", "clouds", "forest", "ocean waves", "rain window")
+FALLBACKS = ("city night", "night sky", "clouds")  # only when a story has no fitting footage nearby
 
 
 @dataclass
@@ -103,9 +103,12 @@ async def choose_footage(client: httpx.AsyncClient, shots: List[Shot]) -> None:
     for i, shot in enumerate(shots):
         if shot.video:
             continue
-        # Nothing fitted: stay on a neighbouring shot of the same line, or use a calm background
-        same_line = [s.video for s in shots[max(0, i - 1) : i + 2] if s.video and s.line == shot.line]
-        shot.video = same_line[0] if same_line else await _background(client, i, used)
+        # Nothing fitted. Footage from the same story, even held a little longer, beats a random background
+        near = shots[max(0, i - 1) : i + 2]
+        choices = [s.video for s in near if s.video and s.line == shot.line] or [
+            s.video for s in near if s.video and s.video.duration >= s.seconds + shot.seconds + 1
+        ]
+        shot.video = choices[0] if choices else await _background(client, i, used)
         if not shot.video:
             raise RuntimeError("No stock footage was found.")
 

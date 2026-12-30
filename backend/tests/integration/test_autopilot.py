@@ -353,9 +353,9 @@ async def test_the_ai_sees_the_footage_and_can_reject_it(library, monkeypatch):
     shots = [footage.Shot("He knocked", "old door", 3), footage.Shot("He knocked", "scream", 3), footage.Shot("Silence", "hush", 3)]
     await footage.choose_footage(None, shots)
     assert seen["labels"] == ["Shot 1, option A:", "Shot 1, option B:", "Shot 2, option A:"]
-    # 1: the AI's pick. 2: rejected, so the same line keeps playing. 3: nothing found, so a calm background
-    assert [s.video.id for s in shots] == [2, 2, 9]
-    assert [s.start for s in shots] == [1.0, 4.0, 1.0]
+    # 1: the AI's pick. 2: rejected and 3: nothing found, so the story's own footage keeps playing
+    assert [s.video.id for s in shots] == [2, 2, 2]
+    assert [s.start for s in shots] == [1.0, 4.0, 7.0]
 
 
 async def test_footage_still_works_without_the_ai(library, monkeypatch):
@@ -365,7 +365,11 @@ async def test_footage_still_works_without_the_ai(library, monkeypatch):
     monkeypatch.setattr(footage, "ask_json", ask)
     shots = [footage.Shot("a", "door", 3), footage.Shot("b", "door", 3)]
     await footage.choose_footage(None, shots)
-    assert [s.video.id for s in shots] == [1, 9]
+    assert [s.video.id for s in shots] == [1, 1]
+
+    lonely = [footage.Shot("c", "nothing", 3)]
+    await footage.choose_footage(None, lonely)
+    assert lonely[0].video.id == 9  # a calm background is the last resort
 
 
 async def test_a_whole_story_video_is_assembled(monkeypatch, tmp_path):

@@ -302,6 +302,7 @@ export const ChannelsView: React.FC = () => {
   const [autopilot, setAutopilot] = useState<AutopilotStatus | null>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [filter, setFilter] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
   const [editing, setEditing] = useState<number | 'new' | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -443,17 +444,23 @@ export const ChannelsView: React.FC = () => {
                   >
                     {c.is_active ? 'Pause' : 'Resume'}
                   </button>
-                  <button
-                    disabled={busy}
-                    className={BUTTON}
-                    onClick={() =>
-                      window.confirm(`Delete ${c.name} and its waiting videos from VANTYX? Posts already online stay.`) &&
-                      act(() => deleteChannel(c.id))
-                    }
-                  >
-                    Delete
-                  </button>
+                  <button disabled={busy} className={BUTTON} onClick={() => setDeleting(c.id)}>Delete</button>
                 </div>
+                {deleting === c.id && (
+                  <div role="alert" className="space-y-2 rounded border border-rose-500/50 p-3 text-xs">
+                    <p>Delete {c.name}, its login and its waiting videos from VANTYX? Posts already online stay.</p>
+                    <div className="flex gap-2">
+                      <button className={PRIMARY} onClick={() => setDeleting(null)}>Keep it</button>
+                      <button
+                        disabled={busy}
+                        className="rounded border border-rose-500/50 px-3 py-1.5 text-xs text-rose-400"
+                        onClick={() => act(() => deleteChannel(c.id)).then(() => setDeleting(null))}
+                      >
+                        Delete {c.name}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </li>
             )
           )}
