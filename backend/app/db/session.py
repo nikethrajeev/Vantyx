@@ -45,6 +45,7 @@ def get_async_engine() -> AsyncEngine:
                 max_overflow=settings.DB_MAX_OVERFLOW,
                 pool_timeout=settings.DB_POOL_TIMEOUT,
                 pool_pre_ping=True,
+                pool_recycle=240,  # free databases close connections that stay idle for about 5 minutes
                 connect_args={"timeout": 20.0},  # free databases sleep and need time to wake,
             )
     return _async_engine

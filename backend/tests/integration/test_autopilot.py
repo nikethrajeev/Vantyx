@@ -16,6 +16,7 @@ from app.db.models.production import RenderJob
 from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
+from app.db.session import get_async_engine
 from app.modules.autopilot import clips, llm, sources, stories
 from app.modules.autopilot.clips import Moment, parse_moments
 from app.modules.autopilot.llm import AIError
@@ -24,9 +25,15 @@ from app.modules.autopilot.sources import Material, ReusableVideo
 from app.modules.autopilot.stories import Story, parse_story
 from app.modules.channels import publishers
 from app.modules.channels.service import ChannelService
+from app.modules.production.hd_rendering_engine import HDRenderingEngine
 from app.modules.storage.persistent_storage import PersistentStorageService
 
 SCENES = [{"line": "This is a spoken line with nine words here", "search": "city night"}] * 7
+
+
+def open_connections() -> int:
+    """Free databases hang up on idle connections, so slow work must not hold one."""
+    return get_async_engine().pool.checkedout()
 
 
 def make_video(path: Path, size: str, seconds: int) -> None:
@@ -58,14 +65,16 @@ async def setup(async_db_session, monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def fake_stories(monkeypatch):
+def fake_stories(monkeypatch, async_db_session):
     kinds = []
 
     async def write(kind, topic, avoid):
+        assert open_connections() == 0
         kinds.append(kind)
         return Story(kind, f"t{len(kinds)}", f"Title {len(kinds)}", "Hook", ["a"], ["b"], ["storytime"], "Reported by X")
 
     async def film(story, voice, destination):
+        assert open_connections() == 0
         make_video(destination, "720x1280", 20)
         return 20.0
 
@@ -126,12 +135,20 @@ async def test_clips_are_cut_credited_and_not_reused(async_db_session, monkeypat
     asked = []
 
     async def find(topic, used, wanted, folder):
+        assert open_connections() == 0
         asked.append((topic, set(used)))
         path = folder / "v.media"
         make_video(path, "1280x720", 40)
         video = ReusableVideo(f"commons_{len(asked)}", "Falcon", "", "u", "https://c/p", "CC BY 4.0", "Ann", 40)
         return video, path, [Moment(1, 17, "Rocket Lifts Off", "Watch this")]
 
+    real_render = HDRenderingEngine.execute_render
+
+    def render(**kwargs):
+        assert open_connections() == 0
+        return real_render(**kwargs)
+
+    monkeypatch.setattr(HDRenderingEngine, "execute_render", render)
     monkeypatch.setattr(clips, "find_moments", find)
     monkeypatch.setattr(settings, "AUTOPILOT_MAX_VIDEOS_PER_RUN", 2)
     await add_channel(db, content_mode="clips", topic="space, trains", platform="instagram")

@@ -17,6 +17,7 @@ from app.db.models.production import RenderJob
 from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
+from app.db.session import get_async_engine
 from app.modules.channels import publishers
 from app.modules.channels.publishers import InstagramClient, PublishError, PublishResult
 from app.modules.channels.service import ChannelService
@@ -24,6 +25,11 @@ from app.modules.distribution.service import DistributionService
 from app.modules.storage.persistent_storage import PersistentStorageService
 
 API = "/api/v1/channels"
+
+
+def open_connections() -> int:
+    """Free databases hang up on idle connections, so slow work must not hold one."""
+    return get_async_engine().pool.checkedout()
 
 
 @pytest.fixture(autouse=True)
@@ -144,6 +150,7 @@ async def test_each_youtube_channel_uses_its_own_login(async_client, async_db_se
     sent = []
 
     async def fake_upload(token, path, title, description, tags, visibility, ai_generated=False):
+        assert open_connections() == 0
         sent.append((token, visibility))
         return PublishResult(f"vid{len(sent)}", "https://youtube.com/shorts/x")
 
@@ -188,6 +195,7 @@ async def test_instagram_gets_a_temporary_link_and_refreshes_its_login(
         return "new", datetime.now(timezone.utc) + timedelta(days=60)
 
     async def publish(token, user_id, url, caption, ai_generated=False):
+        assert open_connections() == 0
         sent.append((token, user_id, url, caption))
         return PublishResult("9", "https://instagram.com/reel/9")
 

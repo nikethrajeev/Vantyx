@@ -353,9 +353,12 @@ class ChannelService:
         if not path or not os.path.exists(path):
             raise PublishError("The video file is missing.")
         tags = [t.strip() for t in (schedule.tags or "").split(",") if t.strip()]
+        ai_generated = await ChannelService._is_ai_generated(db, job)
+        # Hand the connection back: losing it mid-upload would record a posted video as failed
+        await db.commit()
         return await publish_youtube(
             token, path, schedule.title, schedule.description or "", tags, schedule.privacy_status,
-            ai_generated=await ChannelService._is_ai_generated(db, job),
+            ai_generated=ai_generated,
         )
 
     @staticmethod
@@ -374,7 +377,8 @@ class ChannelService:
             channel.access_token = encrypt_token(token)
             await db.commit()
         caption = f"{schedule.title}\n\n{schedule.description or ''}".strip()[:2200]
+        ai_generated = await ChannelService._is_ai_generated(db, job)
+        await db.commit()  # see _publish_youtube
         return await InstagramClient.publish_reel(
-            token, channel.external_id, video_url, caption,
-            ai_generated=await ChannelService._is_ai_generated(db, job),
+            token, channel.external_id, video_url, caption, ai_generated=ai_generated,
         )

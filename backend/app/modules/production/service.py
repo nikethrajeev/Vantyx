@@ -154,6 +154,9 @@ class ProductionService(ProductionServiceInterface):
         await db.commit()
         await db.refresh(job)
 
+        # refresh() opened a transaction. End it, or the database may hang up during a long render
+        await db.commit()
+
         ffmpeg_exe = settings.get_ffmpeg_executable()
 
         try:

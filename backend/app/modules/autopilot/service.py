@@ -82,7 +82,7 @@ class Autopilot:
                     if count:
                         still_waiting.append((channel_id, name))
                 except Exception as exc:
-                    await db.rollback()
+                    await cls._reset(db)
                     known = isinstance(exc, (SetupError, AIError, RuntimeError, ValueError))
                     logger.error(f"[Autopilot] {name}: {exc}", exc_info=not known)
                     problems.append(f"{name}: {exc if known else type(exc).__name__}"[:400])
@@ -91,7 +91,7 @@ class Autopilot:
         try:
             await cls._free_storage(db)
         except Exception as exc:
-            await db.rollback()
+            await cls._reset(db)
             logger.warning(f"[Autopilot] Storage cleanup skipped: {exc}")
 
         run = await db.get(AutomationRun, run_id)
@@ -100,6 +100,14 @@ class Autopilot:
         run.finished_at = datetime.now(timezone.utc)
         await db.commit()
         return run
+
+    @staticmethod
+    async def _reset(db: AsyncSession) -> None:
+        """Make the session usable again, even when the database has dropped the connection."""
+        try:
+            await db.rollback()
+        except Exception:
+            await db.invalidate()
 
     @staticmethod
     async def _close_stale_runs(db: AsyncSession) -> None:
@@ -135,6 +143,8 @@ class Autopilot:
         kinds = [k for k in (channel.story_types or []) if k in stories.STORY_TYPES] or list(stories.STORY_TYPES)
         made_here = sum(1 for s in recent if (s.raw_metadata or {}).get("channel_id") == channel.id)
 
+        # Commit before slow work: it hands the database connection back instead of leaving it to time out
+        await db.commit()
         story = None
         for offset in range(len(kinds)):  # rotate, and move on when a kind has nothing suitable today
             story = await stories.write_story(kinds[(made_here + offset) % len(kinds)], channel.topic or "", avoid)
@@ -215,6 +225,7 @@ class Autopilot:
         with tempfile.TemporaryDirectory() as tmp:
             topics = [t.strip() for t in channel.topic.split(",") if t.strip()]
             turn = await cls._sources_made(db, channel)
+            await db.commit()  # see _add_story
             problem: Optional[Exception] = None
             for offset in range(min(len(topics), 3)):  # a topic with nothing new must not stop the channel
                 try:
