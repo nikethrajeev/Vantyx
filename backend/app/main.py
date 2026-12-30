@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import api_router
+from app.core import heartbeat
 from app.core.config import settings
 from app.core.logging import logger
 from app.db.session import init_db
@@ -61,8 +62,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.info("[Scheduler] Autonomous background scheduler is disabled (ORCHESTRATION_ENABLED=false)")
     except Exception as exc:
         logger.warning(f"Database/Scheduler initialization deferred: {exc}", exc_info=True)
+    heartbeat.start()
     yield
     # Graceful teardown
+    await heartbeat.stop()
     if settings.ORCHESTRATION_ENABLED:
         from app.core.scheduler import AutonomousScheduler
         AutonomousScheduler.stop()

@@ -80,11 +80,11 @@ GitHub skips many of its scheduled runs, so VANTYX does not depend on any single
 
 - Videos are made up to 3 days ahead, and YouTube publishes them at the exact time.
 - Every scheduled run, of either workflow, starts a new video run when a channel needs one.
+- Whenever the website is awake, it posts due videos and starts a video run when a channel needs one. A free
+  [Google Apps Script](https://script.google.com/) timer opens `https://vantyx-xni7.onrender.com/api/v1/health` every hour,
+  which wakes it. Opening more often uses up Render's free hours.
 
-**Instagram** cannot publish at a set time by itself, so its posts may be hours late. To fix that, use a free timer such
-as [cron-job.org](https://cron-job.org/): a `POST` to
-`https://vantyx-xni7.onrender.com/api/v1/distribution/publish-due?background=true` with the header `X-Cron-Secret` set
-to Render's `CRON_SECRET`, at minutes 0 and 2 of every hour. Calling more often uses up Render's free hours.
+**Instagram** cannot publish at a set time by itself, so its posts can be up to about an hour late.
 
 ## 9. Clips from your own videos
 
