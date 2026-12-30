@@ -22,25 +22,21 @@ Never put keys in a file, a chat or a screenshot. The repository is public.
 | Name | Render | GitHub secret | Value |
 |---|---|---|---|
 | `OWNER_PASSWORD` | yes | no | Your password, 12 or more characters |
-| `SECRET_KEY` | yes | yes | Random, 32 or more characters |
+| `SECRET_KEY` | yes | no | Random, 32 or more characters |
 | `TOKEN_ENCRYPTION_KEY` | yes | yes | Random, 32 or more characters |
-| `DATABASE_URL`, `DATABASE_SYNC_URL` | yes | yes | Already in Render: copy them to GitHub |
+| `DATABASE_URL` | yes | yes | Already in Render: copy it to GitHub |
 
-`SECRET_KEY` and `TOKEN_ENCRYPTION_KEY` must be **exactly the same** in both places. If Render already has them, copy those. To make a new one, run this twice:
-
-```powershell
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-```
+`TOKEN_ENCRYPTION_KEY` must be **exactly the same** in both places, so copy it from Render. Render can make random values with its **Generate** button.
 
 In Render, also set `GITHUB_REPOSITORY` to `nikethrajeev/Vantyx`, because the repository's address changed.
 
 ## 2. AI key
 
-Get a free key at [Google AI Studio](https://aistudio.google.com/apikey). Add it as `GEMINI_API_KEY` in Render and as a GitHub secret.
+Get a free key at [Google AI Studio](https://aistudio.google.com/apikey). Add it as the GitHub secret `GEMINI_API_KEY`. Render does not need it.
 
 ## 3. Stock footage key
 
-Get a free key at [Pexels](https://www.pexels.com/api/). Add it as `PEXELS_API_KEY` in Render and as a GitHub secret.
+Sign in to Pixabay and copy the key shown on its [API page](https://pixabay.com/api/docs/). Add it as the GitHub secret `PIXABAY_API_KEY`. Render does not need it.
 
 ## 4. Video storage
 

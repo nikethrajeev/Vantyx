@@ -40,7 +40,7 @@ class Story:
     @property
     def description(self) -> str:
         note = "This is a fictional story written with AI." if self.kind not in GROUNDED else self.credit
-        return f"{note}\nNarrated with an AI voice. Videos provided by Pexels: https://www.pexels.com"
+        return f"{note}\nNarrated with an AI voice. Videos from Pixabay: https://pixabay.com"
 
 
 def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Material]) -> str:
@@ -149,8 +149,8 @@ def _assemble(folder: Path, lengths: List[float], destination: Path) -> None:
 
 async def make_story_video(story: Story, voice_name: str, destination: Path) -> float:
     """Create the finished vertical video. Returns its length in seconds."""
-    if not settings.PEXELS_API_KEY:
-        raise RuntimeError("PEXELS_API_KEY is not set.")
+    if not settings.PIXABAY_API_KEY:
+        raise RuntimeError("PIXABAY_API_KEY is not set.")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         lengths, words = await asyncio.to_thread(voice.narrate, story.lines, voice_name, folder / "voice.wav")

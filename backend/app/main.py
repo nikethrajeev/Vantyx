@@ -17,6 +17,7 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.logging import logger
 from app.db.session import init_db
+from app.web import add_website
 from app.schemas.error import ErrorItem, ErrorResponse
 
 
@@ -136,7 +137,13 @@ def create_application() -> FastAPI:
             ).model_dump(),
         )
 
-    # 3. Root Information Endpoint
+    # 3. Versioned API Router
+    application.include_router(api_router, prefix=settings.API_V1_PREFIX)
+
+    # 4. Dashboard and public pages. Without a built dashboard, "/" describes the API instead
+    if add_website(application):
+        return application
+
     @application.get("/", tags=["System"])
     async def root_info():
         return {
@@ -146,9 +153,6 @@ def create_application() -> FastAPI:
             "version": "0.1.0",
             "environment": settings.ENVIRONMENT,
         }
-
-    # 4. Versioned API Router
-    application.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
     return application
 

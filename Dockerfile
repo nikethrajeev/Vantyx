@@ -1,6 +1,16 @@
 # VANTYX Production Docker Image
 # Multi-stage / optimized Python 3.12 slim image with FFmpeg and audio/video tools
 
+# The dashboard is built first and served by the same server as the API
+FROM node:22-slim AS dashboard
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend ./
+# Empty means "the same address this page came from"
+ENV VITE_API_BASE_URL=
+RUN npm run build
+
 FROM python:3.12-slim
 
 # Prevent Python from writing .pyc files and enable unbuffered streaming logs
@@ -30,6 +40,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy only tracked backend application source code and storage mappings
 COPY backend /app/backend
 COPY storage /app/storage
+COPY --from=dashboard /build/dist /app/dashboard
+ENV DASHBOARD_DIR=/app/dashboard
 
 # Create runtime directories for data, temporary media processing and exports
 RUN mkdir -p /app/backend/data/media /app/backend/data/exports /app/data/media /app/data/exports

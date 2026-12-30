@@ -41,7 +41,7 @@ def make_video(path: Path, size: str, seconds: int) -> None:
 @pytest.fixture(autouse=True)
 async def setup(async_db_session, monkeypatch, tmp_path):
     for name, value in {
-        "GEMINI_API_KEY": "k", "PEXELS_API_KEY": "k", "MOCK_YOUTUBE_PUBLISHING": True,
+        "GEMINI_API_KEY": "k", "PIXABAY_API_KEY": "k", "MOCK_YOUTUBE_PUBLISHING": True,
         "MOCK_INSTAGRAM_PUBLISHING": True, "EXPORT_DIR": str(tmp_path), "AUTOPILOT_MAX_VIDEOS_PER_RUN": 8,
     }.items():
         monkeypatch.setattr(settings, name, value)
@@ -114,11 +114,11 @@ async def test_one_broken_channel_does_not_stop_the_others(async_db_session, fak
 
 
 async def test_missing_keys_are_explained(async_db_session, monkeypatch):
-    monkeypatch.setattr(settings, "PEXELS_API_KEY", "")
+    monkeypatch.setattr(settings, "PIXABAY_API_KEY", "")
     monkeypatch.setattr(settings, "MOCK_YOUTUBE_PUBLISHING", False)
     await add_channel(async_db_session)
     run = await Autopilot.run(async_db_session)
-    assert "PEXELS_API_KEY" in run.problems[0] and "Connect" in run.problems[0]
+    assert "PIXABAY_API_KEY" in run.problems[0] and "Connect" in run.problems[0]
 
 
 async def test_clips_are_cut_credited_and_not_reused(async_db_session, monkeypatch):
@@ -169,9 +169,9 @@ async def test_old_cloud_files_are_removed_only_after_every_post(async_db_sessio
 
 
 async def test_status_page_lists_what_is_missing(async_client, monkeypatch):
-    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(settings, "INSTAGRAM_APP_ID", "")
     body = (await async_client.get("/api/v1/channels/autopilot")).json()
-    assert {s["name"]: s["ready"] for s in body["setup"]}["Google AI key"] is False
+    assert {s["name"]: s["ready"] for s in body["setup"]}["Instagram login"] is False
     created = await async_client.post("/api/v1/channels", json={
         "platform": "youtube", "name": "S", "content_mode": "stories", "story_types": ["news"], "voice": "bm_george",
     })
@@ -260,3 +260,28 @@ async def test_every_channel_type_survives_a_database_round_trip(async_db_sessio
     channel = await add_channel(async_db_session, story_types=["news"], voice="af_heart")
     row = (await async_db_session.execute(select(Channel).where(Channel.id == channel.id))).scalar_one()
     assert row.story_types == ["news"]
+
+
+async def test_stock_footage_picks_a_sharp_file_and_never_repeats(monkeypatch, tmp_path):
+    def size(height, megabytes, name):
+        return {"url": f"https://cdn.example/{name}", "height": height, "size": megabytes * 1024 * 1024}
+
+    hits = [
+        {"id": 1, "videos": {"large": size(2160, 200, "huge"), "medium": size(1080, 20, "good"), "tiny": size(540, 2, "t")}},
+        {"id": 2, "videos": {"large": {"url": "", "size": 0, "height": 0}, "tiny": size(540, 2, "t")}},
+    ]
+    searches = []
+
+    def handler(request):
+        if request.url.host == "pixabay.com":
+            searches.append(request.url.params["q"])
+            return httpx.Response(200, json={"hits": hits})
+        return httpx.Response(200, content=request.url.path.encode())
+
+    monkeypatch.setattr(sources, "_stock_results", {})
+    used, target = set(), tmp_path / "clip.mp4"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await sources.stock_clip(client, "city", used, target)
+        assert target.read_bytes() == b"/good"
+        assert not await sources.stock_clip(client, "city", used, target)
+    assert searches == ["city"]

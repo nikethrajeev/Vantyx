@@ -22,9 +22,12 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
-# Frontend (hosted independently on Cloudflare Pages)
-frontend/
-node_modules/
+# Frontend (built inside the image)
+**/node_modules/
+frontend/dist/
+
+# Never copy local secrets into the image
+**/.env
 
 # Local database and transient exports
 backend/data/*.db

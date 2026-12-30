@@ -119,9 +119,8 @@ async def autopilot_status(db: AsyncSession = Depends(get_db)):
     from app.modules.storage.persistent_storage import PersistentStorageService
 
     client_id, client_secret, _ = DistributionService.get_oauth_client_config()
+    # Gemini and Pixabay keys live only on GitHub, where videos are made. A run reports them if missing.
     checks = [
-        ("Google AI key", settings.GEMINI_API_KEY, "GEMINI_API_KEY: writes stories and picks clips"),
-        ("Stock footage key", settings.PEXELS_API_KEY, "PEXELS_API_KEY: background videos for stories"),
         ("Cloud storage", PersistentStorageService.is_cloud_storage_configured(), "S3_* keys from Backblaze B2"),
         ("YouTube login", client_id and client_secret, "YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET"),
         ("Instagram login", InstagramClient.is_configured(), "INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET"),

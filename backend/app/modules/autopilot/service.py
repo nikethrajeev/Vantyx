@@ -41,8 +41,8 @@ def missing_setup(channel: Channel) -> List[str]:
     missing = []
     if not settings.GEMINI_API_KEY:
         missing.append("GEMINI_API_KEY")
-    if channel.content_mode == "stories" and not settings.PEXELS_API_KEY:
-        missing.append("PEXELS_API_KEY")
+    if channel.content_mode == "stories" and not settings.PIXABAY_API_KEY:
+        missing.append("PIXABAY_API_KEY")
     if channel.content_mode == "clips" and not (channel.topic or "").strip():
         missing.append("a topic for the channel")
     if settings.is_production and not PersistentStorageService.is_cloud_storage_configured():
@@ -148,9 +148,9 @@ class Autopilot:
         path.parent.mkdir(parents=True, exist_ok=True)
         length = await stories.make_story_video(story, channel.voice or "", path)
         source = await cls._add_source(
-            db, name, story.title, story.description, STORY, "https://www.pexels.com", length,
+            db, name, story.title, story.description, STORY, "https://pixabay.com", length,
             {"channel_id": channel.id, "topic": story.topic, "kind": story.kind, "hashtags": story.hashtags},
-            attribution=story.credit or None, license_note="Original AI-written script and voice; Pexels License footage.",
+            attribution=story.credit or None, license_note="Original AI-written script and voice; Pixabay Content License footage.",
         )
         clip = CandidateClip(
             source_id=source.id, start_time=0, end_time=length, duration_seconds=length,

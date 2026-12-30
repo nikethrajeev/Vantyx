@@ -9,7 +9,8 @@ import os
 import socket
 from pathlib import Path
 from typing import List, Optional, Union
-from pydantic import Field, field_validator
+from urllib.parse import urlsplit
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -61,6 +62,8 @@ class Settings(BaseSettings):
     )
 
     # Frontend & Cloud Deployment Settings
+    DASHBOARD_DIR: str = Field(default="", description="Folder with the built dashboard. Set in the Docker image; empty serves the API only")
+    RENDER_EXTERNAL_URL: str = Field(default="", description="This server's public address, provided by Render")
     FRONTEND_URL: str = Field(
         default="http://localhost:5173",
         description="Public URL for frontend client (e.g. https://vantyx.pages.dev)",
@@ -190,7 +193,7 @@ class Settings(BaseSettings):
     YOUTUBE_CLIENT_SECRET: str = Field(default="", description="Google OAuth2 Client Secret for publishing")
     YOUTUBE_REDIRECT_URI: str = Field(default="http://localhost:8000/api/v1/distribution/oauth/callback", description="OAuth callback redirect URI")
     GEMINI_MODEL: str = Field(default="gemini-flash-latest", description="Gemini model. The 'latest' name follows Google's newest free Flash model")
-    PEXELS_API_KEY: str = Field(default="", description="Free Pexels key for stock footage")
+    PIXABAY_API_KEY: str = Field(default="", description="Free Pixabay key for stock footage")
     CONTACT_URL: str = Field(default="https://github.com/nikethrajeev/Vantyx", description="Public page Wikimedia can use to reach the owner; their API policy requires one")
     AUTOPILOT_REGION: str = Field(default="US", description="Country whose trends feed the news stories")
     AUTOPILOT_HOURS_AHEAD: int = Field(default=30, description="Keep posting times filled this far ahead")
@@ -295,6 +298,20 @@ class Settings(BaseSettings):
         if sys_ffmpeg:
             return sys_ffmpeg
         raise RuntimeError("FFmpeg executable not found. Ensure imageio-ffmpeg is installed or set FFMPEG_PATH.")
+
+    @model_validator(mode="after")
+    def use_public_address(self) -> "Settings":
+        """Online, replace the localhost defaults so sign-ins return to this server without extra setup."""
+        base = self.RENDER_EXTERNAL_URL.rstrip("/")
+        if base:
+            names = ["YOUTUBE_REDIRECT_URI", "INSTAGRAM_REDIRECT_URI", "CREATOR_OAUTH_REDIRECT_URI"]
+            if self.DASHBOARD_DIR:
+                names.append("FRONTEND_URL")
+            for name in names:
+                url = urlsplit(getattr(self, name))
+                if url.hostname in ("localhost", "127.0.0.1"):
+                    setattr(self, name, base + url.path)
+        return self
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

@@ -19,12 +19,14 @@ AGENT = {"User-Agent": f"VantyxBot/1.0 ({settings.CONTACT_URL}) httpx/{httpx.__v
 TRENDS = "https://trends.google.com/trending/rss?geo={region}"
 WIKI = "https://api.wikimedia.org/feed/v1/wikipedia/en"
 COMMONS = "https://commons.wikimedia.org/w/api.php"
-PEXELS = "https://api.pexels.com/v1/videos/search"
+PIXABAY = "https://pixabay.com/api/videos/"
 HT = "{https://trends.google.com/trending/rss}"
 
 # Share-alike, non-commercial and no-derivatives licenses do not fit edited channel videos
 REUSABLE = re.compile(r"^(CC0|CC BY \d(\.\d)?( [a-z]{2,3})?|CC BY|Public domain|PD\b.*)$", re.IGNORECASE)
 MAX_CLIP_BYTES = 300 * 1024 * 1024
+MAX_STOCK_BYTES = 80 * 1024 * 1024
+_stock_results: Dict[str, List[Dict[str, Any]]] = {}  # Pixabay asks for repeated searches to be cached
 
 
 @dataclass
@@ -105,26 +107,30 @@ async def fact_material() -> List[Material]:
 
 # ---------------- Stock footage ----------------
 
+def best_stock_file(video: Dict[str, Any]) -> Optional[str]:
+    """Pick the sharpest version that is not too big. Wide videos are cropped, so height matters most."""
+    files = [
+        f for f in video.get("videos", {}).values()
+        if f.get("url") and (f.get("height") or 0) >= 720 and 0 < (f.get("size") or 0) <= MAX_STOCK_BYTES
+    ]
+    return max(files, key=lambda f: f["height"])["url"] if files else None
+
+
 async def stock_clip(client: httpx.AsyncClient, search: str, used: Set[int], destination: Path) -> bool:
-    """Download one portrait Pexels clip matching the search."""
-    data = await _get_json(
-        client, PEXELS,
-        headers={"Authorization": settings.PEXELS_API_KEY.strip()},
-        params={"query": search, "orientation": "portrait", "per_page": 15},
-    )
-    options = []
-    for video in data.get("videos", []):
-        files = [
-            f for f in video.get("video_files", [])
-            if f.get("file_type") == "video/mp4" and 700 <= min(f.get("width") or 0, f.get("height") or 0) <= 1100
-        ]
-        if files and video["id"] not in used:
-            options.append((video["id"], max(files, key=lambda f: f["width"])["link"]))
+    """Download one Pixabay video matching the search."""
+    if search not in _stock_results:
+        data = await _get_json(client, PIXABAY, params={
+            "key": settings.PIXABAY_API_KEY.strip(), "q": search[:100], "video_type": "film",
+            "safesearch": "true", "per_page": 20,
+        })
+        _stock_results[search] = data.get("hits", [])
+    options = [(v["id"], best_stock_file(v)) for v in _stock_results[search] if v["id"] not in used]
+    options = [(video_id, link) for video_id, link in options if link]
     if not options:
         return False
     video_id, link = random.choice(options[:6])
     used.add(video_id)
-    await download(client, link, destination, 100 * 1024 * 1024)
+    await download(client, link, destination, MAX_STOCK_BYTES * 2)  # listed sizes are approximate
     return True
 
 
