@@ -183,7 +183,8 @@ async def popular_for_channel(db: AsyncSession, channel: Channel) -> List[Popula
     await db.commit()
     if not token:
         raise ValueError("Connect a YouTube channel first.")
-    topic = (channel.topic or "").split(",")[0].strip()
+    # The website hides the topic of channels that only get the owner's videos, so an old one must not count
+    topic = "" if channel.content_mode == "manual" else (channel.topic or "").split(",")[0].strip()
     if not topic and channel.content_mode == "stories":
         kinds = [k for k in SEARCHES if not channel.story_types or k in channel.story_types]
         topic = SEARCHES[kinds[0]] if kinds else ""

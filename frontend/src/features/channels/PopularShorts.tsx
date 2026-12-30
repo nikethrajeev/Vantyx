@@ -18,7 +18,7 @@ export const PopularShorts: React.FC<{ channelId: number }> = ({ channelId }) =>
 
   if (error) return <p role="alert" className="text-xs text-rose-400">{error}</p>;
   if (!videos) return <p className="text-xs text-vantyx-textSecondary">Looking on YouTube…</p>;
-  if (videos.length === 0) return <p className="text-xs text-vantyx-textSecondary">Nothing found. Add a topic with Edit.</p>;
+  if (videos.length === 0) return <p className="text-xs text-vantyx-textSecondary">Nothing found. Try other hashtags or another topic with Edit.</p>;
 
   return (
     <div className="space-y-2 border-t border-vantyx-border pt-2 text-xs">

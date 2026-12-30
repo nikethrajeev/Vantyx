@@ -548,7 +548,7 @@ async def test_videos_are_still_made_when_youtube_cannot_be_read(async_db_sessio
 
 
 async def test_popular_videos_are_shown_for_any_channel(async_client, async_db_session, login, youtube):
-    channel = await add_channel(async_db_session, content_mode="manual", hashtags="#gta6 #gaming")
+    channel = await add_channel(async_db_session, content_mode="manual", hashtags="#gta6 #gaming", topic="space")
     shown = (await async_client.get(f"/api/v1/channels/{channel.id}/popular")).json()
     assert [v["title"] for v in shown] == ["T b", "T a"]
     assert youtube[0] == ("search", "gta6 gaming #shorts")
