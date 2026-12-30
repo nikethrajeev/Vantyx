@@ -4,7 +4,7 @@ from typing import List, Optional
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +15,9 @@ from app.db.models.automation import AutomationRun
 from app.db.models.channel import Channel
 from app.db.models.distribution import PublishSchedule
 from app.db.models.production import RenderJob
+from app.db.models.source import VideoSource
 from app.db.session import get_db
+from app.modules.autopilot import recordings
 from app.modules.channels.publishers import InstagramClient, PublishError
 from app.modules.channels.service import AWAITING, ChannelService
 from app.modules.distribution.service import PublishingEligibilityError
@@ -27,6 +29,8 @@ from app.schemas.channels import (
     PopularShort,
     QueueItem,
     QueueItemUpdate,
+    Recording,
+    RecordingCreate,
     ScheduleRequest,
     SetupItem,
 )
@@ -174,7 +178,13 @@ async def rename(schedule_id: int, data: QueueItemUpdate, db: AsyncSession = Dep
     schedule = await _get_schedule(db, schedule_id)
     if schedule.status not in (AWAITING, "scheduled", "failed"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"This video is already {schedule.status}.")
-    schedule.title = data.title.strip() or schedule.title
+    if data.title:
+        schedule.title = data.title.strip() or schedule.title
+    if data.scheduled_time:
+        try:
+            await ChannelService.move(db, schedule, data.scheduled_time)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     await db.commit()
     await db.refresh(schedule)
     return _item(schedule, await _get(db, schedule.channel_id))
@@ -199,6 +209,66 @@ async def reject(schedule_id: int, db: AsyncSession = Depends(get_db)):
     await db.commit()
     await db.refresh(schedule)
     return _item(schedule, await _get(db, schedule.channel_id))
+
+
+# ---------------- The owner's recordings ----------------
+
+def _recording(source: VideoSource) -> Recording:
+    meta = source.raw_metadata
+    return Recording(
+        id=source.id, channel_id=meta["channel_id"], name=source.title, status=meta["status"],
+        clips=meta.get("clips", 0), problem=meta.get("problem"), part_bytes=recordings.PART_BYTES,
+    )
+
+
+async def _get_recording(db: AsyncSession, source_id: int) -> VideoSource:
+    source = await db.get(VideoSource, source_id)
+    if not source or source.discovery_method != recordings.OWN:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recording not found")
+    return source
+
+
+@router.get("/recordings", response_model=List[Recording])
+async def list_recordings(db: AsyncSession = Depends(get_db)):
+    return [_recording(s) for s in await recordings.recent(db, 20)]
+
+
+@router.post("/{channel_id}/recordings", response_model=Recording, status_code=status.HTTP_201_CREATED)
+async def begin_recording(channel_id: int, data: RecordingCreate, db: AsyncSession = Depends(get_db)):
+    try:
+        return _recording(await recordings.begin(db, await _get(db, channel_id), data.filename, data.size, data.note))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@router.put("/recordings/{source_id}/parts/{number}", status_code=status.HTTP_204_NO_CONTENT)
+async def add_recording_part(source_id: int, number: int, request: Request, db: AsyncSession = Depends(get_db)):
+    source = await _get_recording(db, source_id)
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > recordings.PART_BYTES:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="This part is too big.")
+    try:
+        await recordings.add_part(db, source, number, bytes(data))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except Exception as exc:
+        logger.error(f"[Recordings] Storing a part failed: {type(exc).__name__}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Storage did not answer. Try again.")
+
+
+@router.post("/recordings/{source_id}/finish", response_model=Recording)
+async def finish_recording(source_id: int, db: AsyncSession = Depends(get_db)):
+    from app.core.github_dispatch import dispatch_workflow
+
+    source = await _get_recording(db, source_id)
+    await recordings.finish(db, source)
+    started, message = await dispatch_workflow("autopilot.yml", {"only": "recordings"})
+    if not started:  # the next scheduled run picks it up
+        logger.warning(f"[Recordings] Could not start right away: {message}")
+    await db.refresh(source)
+    return _recording(source)
 
 
 @router.patch("/{channel_id}", response_model=ChannelResponse)

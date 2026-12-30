@@ -86,6 +86,13 @@ as [cron-job.org](https://cron-job.org/): a `POST` to
 `https://vantyx-xni7.onrender.com/api/v1/distribution/publish-due?background=true` with the header `X-Cron-Secret` set
 to Render's `CRON_SECRET`, at minutes 0 and 2 of every hour. Calling more often uses up Render's free hours.
 
+## 9. Clips from your own videos
+
+On a channel's card, press **Make clips from my video** and choose a video you recorded or made (with sound, best under 15
+minutes, at most 1 GB). VANTYX looks at what works on that channel and what is popular in its niche, picks up to 5
+moments and cuts them into Shorts. They wait under **Needs you**: check them, change the title or the time, then press
+**Approve**. The uploaded video is deleted once its clips are made.
+
 ## Good to know
 
 - **News** uses only headlines and Wikipedia text, and skips deaths, crime, politics and health. AI can still get things wrong, so look at your channel now and then.

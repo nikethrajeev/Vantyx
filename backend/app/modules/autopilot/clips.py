@@ -1,6 +1,7 @@
 """Finds a reusable video, lets the AI watch it, and picks the best moments."""
 
 import asyncio
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ class Moment:
     end: float
     title: str
     hook: str
+    description: str = ""
 
 
 def parse_moments(data: dict, duration: float, wanted: int) -> List[Moment]:
@@ -49,7 +51,10 @@ def parse_moments(data: dict, duration: float, wanted: int) -> List[Moment]:
             start = max(0.0, end - MIN_SECONDS - 1)
         if not title or end - start < MIN_SECONDS or any(start < m.end and m.start < end for m in moments):
             continue
-        moments.append(Moment(round(start, 2), round(end, 2), title[:90], str(raw.get("hook") or "")[:40]))
+        moments.append(Moment(
+            round(start, 2), round(end, 2), title[:90], str(raw.get("hook") or "")[:40],
+            " ".join(re.sub(r"https?://\S+|#\w+", "", str(raw.get("description") or "")).split())[:300],
+        ))
         if len(moments) == wanted:
             break
     return moments
@@ -92,6 +97,30 @@ async def _watch(video: sources.ReusableVideo, path: Path, wanted: int) -> List[
             video=preview, temperature=0.4,
         )
     return parse_moments(data, video.duration, wanted)
+
+
+async def watch_own(path: Path, duration: float, name: str, about: str, notes: str, wanted: int) -> List[Moment]:
+    """Pick the best moments of the owner's own recording, knowing what works on their channel."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            preview = await asyncio.to_thread(_preview, path, Path(tmp))
+        except Unusable as exc:
+            raise Unusable(f"This video cannot be used: {exc}. It needs sound, and under about 15 minutes works best.")
+        data = await ask_json(
+            f"Watch this {duration:.0f} second recording. The channel owner made it. File name: {name}. "
+            + (f"The owner says: {about}. " if about else "")
+            + f"Pick up to {wanted} separate moments, 15 to 50 seconds each, that would do best as vertical shorts on "
+            "this channel. Start right before something happens and finish after its result, never in the middle of a "
+            "sentence. Fewer strong moments are better than many weak ones; return an empty list if none is good. "
+            "Times are seconds from the start. Titles must say plainly what makes people curious, and describe only "
+            "what really happens in the clip.\n"
+            + notes
+            + '\nAnswer with JSON: {"moments": [{"start": number, "end": number, "title": under 70 characters without '
+            'hashtags, "hook": 2 to 5 words shown on screen, "description": 1 or 2 short sentences for under the '
+            'video, no hashtags or links}]}, best moment first',
+            video=preview, temperature=0.4,
+        )
+    return parse_moments(data, duration, wanted)
 
 
 async def find_moments(

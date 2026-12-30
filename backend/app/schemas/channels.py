@@ -117,7 +117,24 @@ class QueueItem(BaseModel):
 
 
 class QueueItemUpdate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=100)
+    title: Optional[str] = Field(None, min_length=1, max_length=100)
+    scheduled_time: Optional[datetime] = None
+
+
+class RecordingCreate(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255)
+    size: int = Field(..., gt=0)
+    note: str = Field("", max_length=300)
+
+
+class Recording(BaseModel):
+    id: int
+    channel_id: int
+    name: str
+    status: str  # uploading | waiting | working | done | failed
+    clips: int = 0
+    problem: Optional[str] = None
+    part_bytes: int
 
 
 class ScheduleRequest(BaseModel):

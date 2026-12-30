@@ -22,6 +22,7 @@ from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
 from app.modules.autopilot import clips, insights, stories
 from app.modules.autopilot.llm import AIError
+from app.modules.autopilot.recordings import OWN
 from app.modules.channels.service import ChannelService
 from app.modules.production.quality_gate import QualityControlService
 from app.modules.production.service import ProductionService
@@ -281,29 +282,36 @@ class Autopilot:
                 {"channel_id": channel.id, "license": video.license},
                 attribution=video.credit, license_note=f"{video.license}, recorded on {video.page_url}",
             )
-            source.local_video_path = str(path)
-            made, last_error = 0, None
-            try:
-                for moment in moments:
-                    clip = CandidateClip(
-                        source_id=source.id, start_time=moment.start, end_time=moment.end,
-                        duration_seconds=round(moment.end - moment.start, 2), title_suggestion=moment.title,
-                        overall_score=80, status="approved",
-                    )
-                    db.add(clip)
-                    await db.commit()
-                    try:
-                        job = await ProductionService.execute_render(db, clip.id, RenderSettingsInput(
-                            resolution="1080x1920", preset="fast", crf=20, hook_text=moment.hook,
-                        ))
-                        await ChannelService.schedule_render(db, job, [channel.id])
-                        made += 1
-                    except Exception as exc:
-                        last_error = exc
-                        logger.warning(f"[Autopilot] A clip from '{video.title}' failed: {exc}")
-            finally:
-                source.local_video_path = None  # the download is temporary
+            return await cls._render_moments(db, channel, source, path, moments)
+
+    @staticmethod
+    async def _render_moments(
+        db: AsyncSession, channel: Channel, source: VideoSource, path: Path, moments: List[clips.Moment]
+    ) -> int:
+        """Cut each moment into a finished Short and queue it on the channel."""
+        source.local_video_path = str(path)
+        made, last_error = 0, None
+        try:
+            for moment in moments:
+                clip = CandidateClip(
+                    source_id=source.id, start_time=moment.start, end_time=moment.end,
+                    duration_seconds=round(moment.end - moment.start, 2), title_suggestion=moment.title,
+                    overall_score=80, status="approved", rationale=moment.description or None,
+                )
+                db.add(clip)
                 await db.commit()
+                try:
+                    job = await ProductionService.execute_render(db, clip.id, RenderSettingsInput(
+                        resolution="1080x1920", preset="fast", crf=20, hook_text=moment.hook,
+                    ))
+                    await ChannelService.schedule_render(db, job, [channel.id])
+                    made += 1
+                except Exception as exc:
+                    last_error = exc
+                    logger.warning(f"[Autopilot] A clip from '{source.title}' failed: {exc}")
+        finally:
+            source.local_video_path = None  # the download is temporary
+            await db.commit()
         if not made:
             raise RuntimeError(f"The clips could not be made: {last_error}")
         return made
@@ -331,7 +339,7 @@ class Autopilot:
             select(RenderJob)
             .join(VideoSource, VideoSource.id == RenderJob.source_id)
             .where(
-                VideoSource.discovery_method.in_((STORY, CLIP)), RenderJob.storage_key.is_not(None),
+                VideoSource.discovery_method.in_((STORY, CLIP, OWN)), RenderJob.storage_key.is_not(None),
                 RenderJob.id.in_(old), RenderJob.id.not_in(pending),
             )
             .limit(100)

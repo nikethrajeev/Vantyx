@@ -215,6 +215,8 @@ class ChannelService:
             if source.discovery_method in AUTOMATIC:  # these already carry their own credits
                 description = source.description or ""
                 extra_tags = (source.raw_metadata or {}).get("hashtags") or []
+            elif source.discovery_method == "own_recording":  # the owner's own video needs no credits
+                title, description = candidate.title_suggestion, candidate.rationale or ""
             when, slot = await cls._next_slot(db, channel)
             schedule = PublishSchedule(
                 candidate_id=candidate.id,
@@ -251,6 +253,21 @@ class ChannelService:
         await db.commit()
         await db.refresh(schedule)
         return schedule
+
+    @staticmethod
+    async def move(db: AsyncSession, schedule: PublishSchedule, when: datetime) -> None:
+        """Post at a time the owner picked instead of the channel's next free one."""
+        when = _utc(when).astimezone(timezone.utc).replace(second=0, microsecond=0)
+        if when < datetime.now(timezone.utc) + MIN_LEAD:
+            raise ValueError("Pick a time at least 20 minutes from now.")
+        rows = await db.execute(select(PublishSchedule.scheduled_time).where(
+            PublishSchedule.channel_id == schedule.channel_id, PublishSchedule.id != schedule.id,
+            PublishSchedule.status.in_(OCCUPYING),
+        ))
+        if when in {_utc(t) for t in rows.scalars()}:
+            raise ValueError("Another video on this channel already has that time.")
+        schedule.scheduled_time = when
+        schedule.slot_name = when.astimezone(TimezoneHelper.KOLKATA_TZ).strftime("%H:%M")
 
     @staticmethod
     async def queue(db: AsyncSession, limit: int = 100) -> List[tuple[PublishSchedule, Channel]]:

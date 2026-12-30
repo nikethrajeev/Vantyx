@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { getRenderStreamUrl, getRenderThumbnailUrl } from '@/lib/api';
 import { AutopilotPanel } from './AutopilotPanel';
 import { PopularShorts } from './PopularShorts';
+import { Recordings } from './Recordings';
 import {
   AutopilotStatus,
   Channel,
@@ -19,6 +20,7 @@ import {
   getAutopilot,
   listChannels,
   listQueue,
+  moveItem,
   rejectItem,
   renameItem,
   updateChannel,
@@ -62,6 +64,12 @@ const STORIES: Record<StoryType, string> = {
   horror: 'Horror and mystery',
   facts: 'Amazing facts',
 };
+
+/** The date and time in India, the way a date-and-time field needs it. */
+function indiaTime(iso: string): string {
+  const utc = /(Z|[+-]\d\d:\d\d)$/.test(iso) ? iso : `${iso}Z`;
+  return new Date(new Date(utc).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 16);
+}
 
 function formatTime(iso: string): string {
   // SQLite returns UTC without a zone, which browsers would read as local time
@@ -223,11 +231,14 @@ const QueueCard: React.FC<{ item: QueueItem; act: (work: () => Promise<unknown>)
   busy,
 }) => {
   const [title, setTitle] = useState(item.title);
+  const [when, setWhen] = useState(indiaTime(item.scheduled_time));
+  const moved = when !== '' && when !== indiaTime(item.scheduled_time);
   const [playing, setPlaying] = useState(false);
   const editable = ['awaiting_approval', 'scheduled', 'failed'].includes(item.status);
 
   const save = async () => {
     if (title.trim() && title !== item.title) await renameItem(item.id, title.trim());
+    if (moved) await moveItem(item.id, `${when}:00+05:30`);
   };
 
   return (
@@ -260,6 +271,17 @@ const QueueCard: React.FC<{ item: QueueItem; act: (work: () => Promise<unknown>)
         ) : (
           <p className="font-medium">{item.title}</p>
         )}
+        {editable && item.status !== 'failed' && (
+          <label className="block text-xs text-vantyx-textSecondary">
+            Post at (India time)
+            <input
+              type="datetime-local"
+              value={when}
+              onChange={(e) => setWhen(e.target.value)}
+              className="ml-2 rounded border border-vantyx-border bg-vantyx-surface px-2 py-1"
+            />
+          </label>
+        )}
         <p className="whitespace-pre-line break-words text-xs text-vantyx-textSecondary">{item.description}</p>
         <p className={`text-xs ${item.status === 'failed' ? 'text-rose-400' : 'text-vantyx-accent'}`}>
           {STATUS[item.status]}
@@ -281,8 +303,8 @@ const QueueCard: React.FC<{ item: QueueItem; act: (work: () => Promise<unknown>)
               {item.status === 'failed' ? 'Try again' : 'Approve'}
             </button>
           )}
-          {editable && title.trim() !== '' && title !== item.title && (
-            <button disabled={busy} className={BUTTON} onClick={() => act(save)}>Save title</button>
+          {editable && ((title.trim() !== '' && title !== item.title) || moved) && (
+            <button disabled={busy} className={BUTTON} onClick={() => act(save)}>Save changes</button>
           )}
           {editable && (
             <button disabled={busy} className={BUTTON} onClick={() => act(() => rejectItem(item.id))}>
@@ -304,6 +326,7 @@ export const ChannelsView: React.FC = () => {
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [filter, setFilter] = useState<number | null>(null);
   const [popular, setPopular] = useState<number | null>(null);
+  const [recording, setRecording] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<number | null>(null);
   const [editing, setEditing] = useState<number | 'new' | null>(null);
   const [loading, setLoading] = useState(true);
@@ -446,11 +469,15 @@ export const ChannelsView: React.FC = () => {
                   >
                     {c.is_active ? 'Pause' : 'Resume'}
                   </button>
+                  <button className={BUTTON} onClick={() => setRecording(recording === c.id ? null : c.id)}>
+                    {recording === c.id ? 'Hide clip maker' : 'Make clips from my video'}
+                  </button>
                   <button className={BUTTON} onClick={() => setPopular(popular === c.id ? null : c.id)}>
                     {popular === c.id ? 'Hide popular' : 'What’s popular'}
                   </button>
                   <button disabled={busy} className={BUTTON} onClick={() => setDeleting(c.id)}>Delete</button>
                 </div>
+                {recording === c.id && <Recordings channelId={c.id} onDone={() => load().catch(() => undefined)} />}
                 {popular === c.id && <PopularShorts channelId={c.id} />}
                 {deleting === c.id && (
                   <div role="alert" className="space-y-2 rounded border border-rose-500/50 p-3 text-xs">

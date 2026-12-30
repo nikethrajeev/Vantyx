@@ -42,6 +42,50 @@ describe('ChannelsView', () => {
     expect(calls[1]).toBe('POST /api/v1/channels/queue/7/approve');
   });
 
+  it('uploads a recording in parts and repeats a failed one', async () => {
+    const calls: string[] = [];
+    let failed = false;
+    const recording = { id: 9, channel_id: 1, name: 'gta', status: 'waiting', clips: 0, problem: null, part_bytes: 4 };
+    global.fetch = vi.fn((url: any, init?: any) => {
+      if (init?.method) calls.push(`${init.method} ${url}${init.body instanceof Blob ? ` ${init.body.size}` : ''}`);
+      if (init?.method === 'PUT') {
+        if (!failed) {
+          failed = true;
+          return json({ detail: 'x' }, 502);
+        }
+        return json({}, 204);
+      }
+      if (url.endsWith('/recordings')) return init?.method ? json(recording) : json([recording]);
+      return url.endsWith('/autopilot') ? json(autopilot) : url.endsWith('/channels') ? json([channel]) : url.endsWith('/queue') ? json([]) : json(recording);
+    }) as any;
+    render(<ChannelsView />);
+    fireEvent.click(await screen.findByText('Make clips from my video'));
+    fireEvent.change(screen.getByLabelText('Your video'), { target: { files: [new File(['123456'], 'gta.mp4')] } });
+    fireEvent.click(await screen.findByText('Upload and make clips'));
+    expect(await screen.findByText(/^Uploaded\./, {}, { timeout: 5000 })).toBeInTheDocument();
+    const part = 'PUT /api/v1/channels/recordings/9/parts';
+    expect(calls).toEqual([
+      'POST /api/v1/channels/1/recordings', `${part}/0 4`, `${part}/0 4`, `${part}/1 2`,
+      'POST /api/v1/channels/recordings/9/finish',
+    ]);
+  }, 10000);
+
+  it('schedules a video for the time you pick, in India time', async () => {
+    const calls: string[] = [];
+    global.fetch = vi.fn((url: any, init?: any) => {
+      if (init?.method) calls.push(`${init.method} ${url} ${init.body ?? ''}`.trim());
+      return url.endsWith('/autopilot') ? json(autopilot) : url.endsWith('/channels') ? json([channel]) : url.endsWith('/queue') ? json([item]) : json(item);
+    }) as any;
+    render(<ChannelsView />);
+    const time = await screen.findByLabelText('Post at (India time)');
+    expect(time).toHaveValue('2027-01-01T09:00');
+    fireEvent.change(time, { target: { value: '2027-01-02T18:30' } });
+    fireEvent.click(screen.getByText('Approve'));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0]).toBe('PATCH /api/v1/channels/queue/7 {"scheduled_time":"2027-01-02T18:30:00+05:30"}');
+    expect(calls[1]).toBe('POST /api/v1/channels/queue/7/approve');
+  });
+
   it('never deletes a channel on the first press', async () => {
     const calls: string[] = [];
     global.fetch = vi.fn((url: any, init?: any) => {

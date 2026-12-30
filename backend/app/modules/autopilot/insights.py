@@ -126,6 +126,27 @@ async def popular_shorts(client: httpx.AsyncClient, search: str) -> List[Popular
     return sorted(videos, key=lambda v: -v.views)
 
 
+async def channel_videos(client: httpx.AsyncClient) -> List[OwnVideo]:
+    """The newest public videos of the signed-in channel, also those VANTYX did not post."""
+    mine = await _get(client, "channels", part="contentDetails", mine="true")
+    if not mine:
+        return []
+    items = await _get(
+        client, "playlistItems", part="snippet,contentDetails", maxResults=50,
+        playlistId=mine[0]["contentDetails"]["relatedPlaylists"]["uploads"],
+    )
+    views = await _views(client, [i["contentDetails"]["videoId"] for i in items])
+    now = datetime.now(timezone.utc)
+    videos = []
+    for item in items:
+        details = item["contentDetails"]
+        if details["videoId"] in views:
+            when = details.get("videoPublishedAt") or item["snippet"]["publishedAt"]
+            age = now - datetime.fromisoformat(when.replace("Z", "+00:00"))
+            videos.append(OwnVideo(unescape(item["snippet"]["title"]), "clips", views[details["videoId"]], age))
+    return videos
+
+
 async def own_results(db: AsyncSession, client: httpx.AsyncClient, channel: Channel) -> List[OwnVideo]:
     rows = (await db.execute(
         select(PublishSchedule, VideoSource)
@@ -177,17 +198,41 @@ async def study(db: AsyncSession, channel: Channel, kinds: List[str]) -> Insight
     return insights
 
 
+async def owner_notes(db: AsyncSession, channel: Channel) -> str:
+    """What works on this channel and in its niche, for choosing moments from the owner's recording."""
+    insights = Insights()
+    own_login = channel.platform == "youtube" and channel.is_connected
+    try:
+        token = await _token(db, channel)
+        await db.commit()
+        if token:
+            async with client_for(token) as client:
+                if own_login:
+                    insights.own = await channel_videos(client)
+                insights.popular["clips"] = await popular_shorts(client, _search_for(channel))
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        logger.warning(f"[Recordings] Could not study YouTube: {type(exc).__name__}")
+    logger.info(
+        f"[Recordings] {channel.name}: studied {len(insights.own)} own videos and "
+        f"{len(insights.popular.get('clips', []))} popular Shorts"
+    )
+    return insights.notes("clips")
+
+
+def _search_for(channel: Channel) -> str:
+    # The website hides the topic of channels that only get the owner's videos, so an old one must not count
+    topic = "" if channel.content_mode == "manual" else (channel.topic or "").split(",")[0].strip()
+    if not topic and channel.content_mode == "stories":
+        kinds = [k for k in SEARCHES if not channel.story_types or k in channel.story_types]
+        topic = SEARCHES[kinds[0]] if kinds else ""
+    return topic or " ".join(re.findall(r"[^\s,#]+", channel.hashtags or "")) or channel.name
+
+
 async def popular_for_channel(db: AsyncSession, channel: Channel) -> List[PopularVideo]:
     """What the owner sees for one channel on the website."""
     token = await _token(db, channel)
     await db.commit()
     if not token:
         raise ValueError("Connect a YouTube channel first.")
-    # The website hides the topic of channels that only get the owner's videos, so an old one must not count
-    topic = "" if channel.content_mode == "manual" else (channel.topic or "").split(",")[0].strip()
-    if not topic and channel.content_mode == "stories":
-        kinds = [k for k in SEARCHES if not channel.story_types or k in channel.story_types]
-        topic = SEARCHES[kinds[0]] if kinds else ""
-    search = topic or " ".join(re.findall(r"[^\s,#]+", channel.hashtags or "")) or channel.name
     async with client_for(token) as client:
-        return (await popular_shorts(client, search))[:15]
+        return (await popular_shorts(client, _search_for(channel)))[:15]

@@ -81,3 +81,44 @@ export const queueVideo = (renderJobId: number, channelIds: number[]) =>
 export const approveItem = (id: number) => send<QueueItem>(`/queue/${id}/approve`, 'POST');
 export const rejectItem = (id: number) => send<QueueItem>(`/queue/${id}/reject`, 'POST');
 export const renameItem = (id: number, title: string) => send<QueueItem>(`/queue/${id}`, 'PATCH', { title });
+export const moveItem = (id: number, scheduledTime: string) =>
+  send<QueueItem>(`/queue/${id}`, 'PATCH', { scheduled_time: scheduledTime });
+
+export interface Recording {
+  id: number;
+  channel_id: number;
+  name: string;
+  status: 'uploading' | 'waiting' | 'working' | 'done' | 'failed';
+  clips: number;
+  problem: string | null;
+  part_bytes: number;
+}
+
+export const listRecordings = () => request<Recording[]>(`${BASE}/recordings`);
+
+/** Send a video in small parts, repeating a part when the connection drops. */
+export async function uploadRecording(
+  channelId: number, file: File, note: string, onProgress: (percent: number) => void
+): Promise<Recording> {
+  const recording = await send<Recording>(`/${channelId}/recordings`, 'POST', {
+    filename: file.name.slice(-255), size: file.size, note,
+  });
+  const parts = Math.ceil(file.size / recording.part_bytes);
+  for (let n = 0; n < parts; n++) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await request<void>(`${BASE}/recordings/${recording.id}/parts/${n}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file.slice(n * recording.part_bytes, (n + 1) * recording.part_bytes),
+        });
+        break;
+      } catch (err) {
+        if (attempt === 4) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+      }
+    }
+    onProgress(Math.round(((n + 1) / parts) * 100));
+  }
+  return send<Recording>(`/recordings/${recording.id}/finish`, 'POST');
+}
