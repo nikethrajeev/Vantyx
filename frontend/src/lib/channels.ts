@@ -81,6 +81,8 @@ export const queueVideo = (renderJobId: number, channelIds: number[]) =>
 export const approveItem = (id: number) => send<QueueItem>(`/queue/${id}/approve`, 'POST');
 export const rejectItem = (id: number) => send<QueueItem>(`/queue/${id}/reject`, 'POST');
 export const renameItem = (id: number, title: string) => send<QueueItem>(`/queue/${id}`, 'PATCH', { title });
+export const describeItem = (id: number, description: string) =>
+  send<QueueItem>(`/queue/${id}`, 'PATCH', { description });
 export const moveItem = (id: number, scheduledTime: string) =>
   send<QueueItem>(`/queue/${id}`, 'PATCH', { scheduled_time: scheduledTime });
 

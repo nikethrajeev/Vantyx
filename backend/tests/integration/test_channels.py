@@ -1,5 +1,6 @@
 """Multi-channel routing, approval, publishing and owner sign-in."""
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
@@ -369,6 +370,53 @@ async def test_scheduled_youtube_uploads_are_private_until_their_time(monkeypatc
         "t", str(path), "T", "D", [], "public", publish_at=datetime(2027, 1, 1, 10, 0, tzinfo=india)
     )
     assert b'"privacyStatus":"private"' in seen[0] and b'"publishAt":"2027-01-01T04:30:00Z"' in seen[0]
+
+
+async def test_descriptions_can_be_corrected_on_youtube(async_client, async_db_session, video, monkeypatch):
+    db, saved = async_db_session, []
+    old = {"title": "T", "categoryId": "20", "tags": ["a"], "description": "old", "channelId": "x"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert open_connections() == 0
+        if request.method == "PUT":
+            assert request.url.params["part"] == "snippet"  # leaves the planned public time alone
+            saved.append(json.loads(request.content))
+            return httpx.Response(200, json={})
+        return httpx.Response(200, json={"items": [{"snippet": old}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        publishers.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    channel = await make_channel(async_client)
+    item = (await async_client.post(f"{API}/queue", json={"render_job_id": video.id, "channel_ids": [channel["id"]]})).json()[0]
+    url = f"{API}/queue/{item['id']}"
+    assert (await async_client.patch(url, json={"description": "before upload"})).json()["description"] == "before upload"
+    assert not saved
+
+    account = YouTubeAccount(
+        channel_id=uuid.uuid4().hex, channel_title="x", access_token=encrypt_token("t"), refresh_token=encrypt_token("r"),
+        token_expiry=datetime.now(timezone.utc) + timedelta(hours=1), scopes="youtube.upload",
+    )
+    db.add(account)
+    await db.flush()
+    row = await db.get(Channel, channel["id"])
+    row.youtube_account_id, row.external_id, row.handle = account.id, account.channel_id, "@mine"
+    schedule = await db.get(PublishSchedule, item["id"])
+    schedule.status, schedule.is_mock, schedule.youtube_video_id = "uploaded", False, "vid"
+    await db.commit()
+    refused = await async_client.patch(url, json={"description": "new"})
+    assert refused.status_code == 400 and "Reconnect" in refused.text
+
+    account.scopes = "https://www.googleapis.com/auth/youtube.force-ssl"
+    await db.commit()
+    assert (await async_client.patch(url, json={"description": "new"})).json()["description"] == "new"
+    assert saved == [{"id": "vid", "snippet": {"title": "T", "categoryId": "20", "tags": ["a"], "description": "new"}}]
+    assert (await async_client.patch(url, json={"title": "x"})).status_code == 400
+
+    other = YouTubeAccount(channel_id="another", channel_title="y", access_token="x")
+    with pytest.raises(ValueError, match="choose @mine"):
+        await ChannelService.attach_youtube(db, row, other)
 
 
 # ---------------- Sign-in ----------------

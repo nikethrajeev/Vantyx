@@ -176,8 +176,14 @@ async def add_to_queue(data: ScheduleRequest, db: AsyncSession = Depends(get_db)
 @router.patch("/queue/{schedule_id}", response_model=QueueItem)
 async def rename(schedule_id: int, data: QueueItemUpdate, db: AsyncSession = Depends(get_db)):
     schedule = await _get_schedule(db, schedule_id)
-    if schedule.status not in (AWAITING, "scheduled", "failed"):
+    waiting = schedule.status in (AWAITING, "scheduled", "failed")
+    if not waiting and (data.title or data.scheduled_time or schedule.status not in ("uploaded", "published")):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"This video is already {schedule.status}.")
+    if data.description is not None:
+        try:
+            await ChannelService.describe(db, schedule, data.description)
+        except (PublishError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if data.title:
         schedule.title = data.title.strip() or schedule.title
     if data.scheduled_time:

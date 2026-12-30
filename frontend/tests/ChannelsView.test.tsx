@@ -86,6 +86,20 @@ describe('ChannelsView', () => {
     expect(calls[1]).toBe('POST /api/v1/channels/queue/7/approve');
   });
 
+  it('corrects the description of a video that is already on YouTube', async () => {
+    const calls: string[] = [];
+    const online = { ...item, platform: 'youtube', status: 'published', is_mock: false, description: 'old' };
+    global.fetch = vi.fn((url: any, init?: any) => {
+      if (init?.method) calls.push(`${init.method} ${url} ${init.body ?? ''}`.trim());
+      return url.endsWith('/autopilot') ? json(autopilot) : url.endsWith('/channels') ? json([channel]) : url.endsWith('/queue') ? json([online]) : json(online);
+    }) as any;
+    render(<ChannelsView />);
+    fireEvent.change(await screen.findByLabelText('Description'), { target: { value: 'new' } });
+    fireEvent.click(screen.getByText('Save changes'));
+    await waitFor(() => expect(calls).toEqual(['PATCH /api/v1/channels/queue/7 {"description":"new"}']));
+    expect(screen.queryByLabelText('Title')).not.toBeInTheDocument();
+  });
+
   it('never deletes a channel on the first press', async () => {
     const calls: string[] = [];
     global.fetch = vi.fn((url: any, init?: any) => {

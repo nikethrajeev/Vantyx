@@ -21,9 +21,11 @@ from app.modules.channels.publishers import (
     InstagramClient,
     PublishError,
     PublishResult,
+    edit_youtube_description,
     publish_youtube,
 )
 from app.modules.distribution.service import (
+    YOUTUBE_EDIT_SCOPE,
     DistributionService,
     PublishingEligibilityError,
     TimezoneHelper,
@@ -116,6 +118,8 @@ class ChannelService:
 
     @classmethod
     async def attach_youtube(cls, db: AsyncSession, channel: Channel, account: YouTubeAccount) -> None:
+        if channel.external_id and channel.external_id != account.channel_id:
+            raise ValueError(f"You picked a different YouTube channel. Press Reconnect and choose {channel.handle}.")
         await cls._claim_identity(db, channel, account.channel_id)
         channel.youtube_account_id = account.id
         channel.handle = account.channel_handle or account.channel_title
@@ -268,6 +272,25 @@ class ChannelService:
             raise ValueError("Another video on this channel already has that time.")
         schedule.scheduled_time = when
         schedule.slot_name = when.astimezone(TimezoneHelper.KOLKATA_TZ).strftime("%H:%M")
+
+    @classmethod
+    async def describe(cls, db: AsyncSession, schedule: PublishSchedule, text: str) -> None:
+        """Change a description, also on YouTube when the video is already there."""
+        text = text.strip()
+        if "<" in text or ">" in text:
+            raise ValueError("YouTube does not allow < or > in a description.")
+        if schedule.status in (UPLOADED, "published") and not schedule.is_mock:
+            channel = await db.get(Channel, schedule.channel_id)
+            if channel.platform != "youtube":
+                raise ValueError("Instagram captions can only be changed in the Instagram app.")
+            account = await db.get(YouTubeAccount, channel.youtube_account_id) if channel.youtube_account_id else None
+            if not account or YOUTUBE_EDIT_SCOPE not in (account.scopes or ""):
+                raise ValueError(f"Press Reconnect on '{channel.name}' once, so VANTYX may edit its videos.")
+            token = await DistributionService.get_valid_access_token(db, account)
+            video_id = schedule.youtube_video_id
+            await db.commit()
+            await edit_youtube_description(token, video_id, text)
+        schedule.description = text
 
     @staticmethod
     async def queue(db: AsyncSession, limit: int = 100) -> List[tuple[PublishSchedule, Channel]]:

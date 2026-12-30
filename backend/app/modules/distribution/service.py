@@ -34,6 +34,9 @@ except Exception:
     KOLKATA_TZ = timezone(timedelta(hours=5, minutes=30), name="Asia/Kolkata")
 
 
+YOUTUBE_EDIT_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"  # to correct a description after upload
+
+
 class PublishingEligibilityError(Exception):
     """Raised when a candidate clip or render job violates distribution criteria."""
     pass
@@ -129,7 +132,8 @@ class DistributionService:
             "client_id": client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+            "scope": "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly "
+                     f"{YOUTUBE_EDIT_SCOPE}",
             "access_type": "offline",
             "prompt": "select_account consent",
             "state": csrf_state,

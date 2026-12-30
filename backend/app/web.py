@@ -15,7 +15,8 @@ ABOUT = """
 Instagram channels. It is not a public service, and nobody else can sign up.</p>
 <h2>How it uses YouTube</h2>
 <p>The owner connects a YouTube channel with Google sign-in. VANTYX then uses YouTube API Services to read that
-channel's name and to upload the owner's videos to it. It does nothing else with the Google account.</p>
+channel's name and its videos' titles and view counts, to upload the owner's videos to it, and to correct the
+descriptions of videos it uploaded when the owner asks. It never deletes videos or changes anything else.</p>
 <p><a href="/privacy">Privacy policy</a> · <a href="/terms">Terms</a> · <a href="/">Owner sign-in</a></p>
 """
 
@@ -30,7 +31,8 @@ PRIVACY = """
 <li>The videos VANTYX makes, with their titles, descriptions and posting times.</li>
 </ul>
 <h2>How it is used</h2>
-<p>Only to upload the owner's videos to the owner's channels. Data from Google or Instagram accounts is never sold,
+<p>Only to upload the owner's videos to the owner's channels, correct their descriptions, and see which of the owner's
+videos do well. Video titles and view counts are sent to Google's Gemini when it helps write or pick the next video. Data from Google or Instagram accounts is never sold,
 shared, used for advertising, or used to train AI models. The database, server and file storage are run by hosting
 providers on the owner's behalf.</p>
 <h2>Google and YouTube</h2>

@@ -16,6 +16,7 @@ import {
   connectChannel,
   createChannel,
   deleteChannel,
+  describeItem,
   disconnectChannel,
   getAutopilot,
   listChannels,
@@ -232,12 +233,16 @@ const QueueCard: React.FC<{ item: QueueItem; act: (work: () => Promise<unknown>)
 }) => {
   const [title, setTitle] = useState(item.title);
   const [when, setWhen] = useState(indiaTime(item.scheduled_time));
+  const [text, setText] = useState(item.description ?? '');
+  const described = text !== (item.description ?? '');
   const moved = when !== '' && when !== indiaTime(item.scheduled_time);
   const [playing, setPlaying] = useState(false);
   const editable = ['awaiting_approval', 'scheduled', 'failed'].includes(item.status);
+  const online = ['uploaded', 'published'].includes(item.status) && item.platform === 'youtube' && !item.is_mock;
 
   const save = async () => {
     if (title.trim() && title !== item.title) await renameItem(item.id, title.trim());
+    if (described) await describeItem(item.id, text);
     if (moved) await moveItem(item.id, `${when}:00+05:30`);
   };
 
@@ -282,7 +287,18 @@ const QueueCard: React.FC<{ item: QueueItem; act: (work: () => Promise<unknown>)
             />
           </label>
         )}
-        <p className="whitespace-pre-line break-words text-xs text-vantyx-textSecondary">{item.description}</p>
+        {editable || online ? (
+          <textarea
+            aria-label="Description"
+            rows={4}
+            maxLength={2000}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            className={`${INPUT} text-xs`}
+          />
+        ) : (
+          <p className="whitespace-pre-line break-words text-xs text-vantyx-textSecondary">{item.description}</p>
+        )}
         <p className={`text-xs ${item.status === 'failed' ? 'text-rose-400' : 'text-vantyx-accent'}`}>
           {STATUS[item.status]}
           {(item.status === 'published' || item.status === 'uploaded') && item.is_mock && ' (practice run, nothing was really posted)'}
@@ -303,7 +319,7 @@ const QueueCard: React.FC<{ item: QueueItem; act: (work: () => Promise<unknown>)
               {item.status === 'failed' ? 'Try again' : 'Approve'}
             </button>
           )}
-          {editable && ((title.trim() !== '' && title !== item.title) || moved) && (
+          {((editable && ((title.trim() !== '' && title !== item.title) || moved)) || described) && (
             <button disabled={busy} className={BUTTON} onClick={() => act(save)}>Save changes</button>
           )}
           {editable && (
@@ -437,6 +453,19 @@ export const ChannelsView: React.FC = () => {
                   <p className="text-xs text-vantyx-textSecondary">Practice mode: nothing is really posted.</p>
                 )}
                 <div className="flex flex-wrap gap-2">
+                  {c.is_connected && (
+                    <button
+                      disabled={busy}
+                      className={BUTTON}
+                      onClick={() =>
+                        act(async () => {
+                          window.location.href = (await connectChannel(c.id)).auth_url;
+                        })
+                      }
+                    >
+                      Reconnect
+                    </button>
+                  )}
                   {c.is_connected ? (
                     <button
                       disabled={busy}

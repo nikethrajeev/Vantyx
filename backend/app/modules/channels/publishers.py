@@ -88,6 +88,24 @@ async def publish_youtube(
     return PublishResult(video_id, f"https://youtube.com/shorts/{video_id}")
 
 
+async def edit_youtube_description(access_token: str, video_id: str, description: str) -> None:
+    """Change only the description. YouTube replaces the whole snippet, so the rest is sent back as it was."""
+    url = "https://www.googleapis.com/youtube/v3/videos"
+    async with httpx.AsyncClient(timeout=30.0, headers={"Authorization": f"Bearer {access_token}"}) as client:
+        found = await client.get(url, params={"part": "snippet", "id": video_id})
+        if found.status_code != 200:
+            raise PublishError(f"YouTube did not show the video: {found.text[:200]}")
+        items = found.json().get("items") or []
+        if not items:
+            raise PublishError("This video is no longer on YouTube.")
+        old = items[0]["snippet"]
+        keep = ("title", "categoryId", "tags", "defaultLanguage", "defaultAudioLanguage")
+        snippet = {key: old[key] for key in keep if key in old} | {"description": description}
+        saved = await client.put(url, params={"part": "snippet"}, json={"id": video_id, "snippet": snippet})
+        if saved.status_code != 200:
+            raise PublishError(f"YouTube refused the change: {saved.text[:200]}")
+
+
 # ---------------- Instagram (API with Instagram Login) ----------------
 
 class InstagramClient:
