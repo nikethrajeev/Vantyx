@@ -66,6 +66,15 @@ export const disconnectChannel = (id: number) => send<Channel>(`/${id}/disconnec
 export const getAutopilot = () => request<AutopilotStatus>(`${BASE}/autopilot`);
 export const startAutopilot = () => send<{ message: string }>('/autopilot/start', 'POST');
 
+export interface PopularShort {
+  title: string;
+  views: number;
+  url: string;
+  channel: string;
+}
+
+export const listPopular = (id: number) => request<PopularShort[]>(`${BASE}/${id}/popular`);
+
 export const listQueue = () => request<QueueItem[]>(`${BASE}/queue`);
 export const queueVideo = (renderJobId: number, channelIds: number[]) =>
   send<QueueItem[]>('/queue', 'POST', { render_job_id: renderJobId, channel_ids: channelIds });

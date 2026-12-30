@@ -3,6 +3,7 @@
 from typing import List, Optional
 from urllib.parse import urlencode
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
@@ -23,6 +24,7 @@ from app.schemas.channels import (
     ChannelCreate,
     ChannelResponse,
     ChannelUpdate,
+    PopularShort,
     QueueItem,
     QueueItemUpdate,
     ScheduleRequest,
@@ -213,6 +215,22 @@ async def update_channel(channel_id: int, data: ChannelUpdate, db: AsyncSession 
 @router.delete("/{channel_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_channel(channel_id: int, db: AsyncSession = Depends(get_db)):
     await ChannelService.delete(db, await _get(db, channel_id))
+
+
+@router.get("/{channel_id}/popular", response_model=List[PopularShort])
+async def popular(channel_id: int, db: AsyncSession = Depends(get_db)):
+    from app.modules.autopilot.insights import popular_for_channel
+
+    try:
+        return await popular_for_channel(db, await _get(db, channel_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except httpx.HTTPError as exc:
+        logger.warning(f"[Channels] Popular videos unavailable: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="YouTube did not answer. The free limit is 100 searches a day, so try again tomorrow.",
+        )
 
 
 @router.post("/{channel_id}/connect")

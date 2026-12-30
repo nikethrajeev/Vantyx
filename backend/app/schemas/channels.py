@@ -92,6 +92,15 @@ class AutopilotStatus(BaseModel):
     problems: List[str] = []
 
 
+class PopularShort(BaseModel):
+    title: str
+    views: int
+    url: str
+    channel: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class QueueItem(BaseModel):
     id: int
     channel_id: int

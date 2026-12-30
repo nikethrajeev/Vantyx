@@ -20,7 +20,7 @@ from app.db.models.production import RenderJob
 from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
-from app.modules.autopilot import clips, stories
+from app.modules.autopilot import clips, insights, stories
 from app.modules.autopilot.llm import AIError
 from app.modules.channels.service import ChannelService
 from app.modules.production.quality_gate import QualityControlService
@@ -82,10 +82,13 @@ async def start_if_needed(db: AsyncSession) -> bool:
 
 
 class Autopilot:
+    _studied: Dict[int, insights.Insights] = {}  # one look at YouTube per channel and run
+
     @classmethod
     async def run(cls, db: AsyncSession) -> AutomationRun:
         """One pass over all automatic channels. One channel's trouble never stops the others."""
         await cls._close_stale_runs(db)
+        cls._studied = {}
         run = AutomationRun(problems=[])
         db.add(run)
         await db.commit()
@@ -174,9 +177,14 @@ class Autopilot:
 
         # Commit before slow work: it hands the database connection back instead of leaving it to time out
         await db.commit()
+        if channel.id not in cls._studied:
+            cls._studied[channel.id] = await insights.study(db, channel, kinds)
+        learned = cls._studied[channel.id]
+        kinds = learned.kind_order(kinds)
         story = None
         for offset in range(len(kinds)):  # rotate, and move on when a kind has nothing suitable today
-            story = await stories.write_story(kinds[(made_here + offset) % len(kinds)], channel.topic or "", avoid)
+            kind = kinds[(made_here + offset) % len(kinds)]
+            story = await stories.write_story(kind, channel.topic or "", avoid, learned.notes(kind))
             if story:
                 break
         if not story:

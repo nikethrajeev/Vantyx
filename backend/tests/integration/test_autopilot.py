@@ -12,13 +12,14 @@ from sqlalchemy import delete, select
 from app.core.config import settings
 from app.db.models.automation import AutomationRun
 from app.db.models.channel import Channel
-from app.db.models.distribution import PublishSchedule
+from app.core.security import encrypt_token
+from app.db.models.distribution import PublishSchedule, YouTubeAccount
 from app.db.models.production import RenderJob
 from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
 from app.db.session import get_async_engine
-from app.modules.autopilot import clips, footage, llm, service, sources, stories
+from app.modules.autopilot import clips, footage, insights, llm, service, sources, stories
 from app.modules.autopilot.clips import Moment, parse_moments
 from app.modules.autopilot.llm import AIError
 from app.modules.autopilot.service import Autopilot
@@ -72,10 +73,10 @@ async def setup(async_db_session, monkeypatch, tmp_path):
 def fake_stories(monkeypatch, async_db_session):
     kinds = []
 
-    async def write(kind, topic, avoid):
+    async def write(kind, topic, avoid, notes=""):
         assert open_connections() == 0
         kinds.append(kind)
-        return Story(kind, f"t{len(kinds)}", f"Title {len(kinds)}", "Hook", ["a"], [["b"]], ["storytime"], "Reported by X")
+        return Story(kind, f"t{len(kinds)}", f"Title {len(kinds)}", "Hook", ["a"], [["b"]], ["storytime"], "Reported by X", "Would you open it?")
 
     async def film(story, voice, destination):
         assert open_connections() == 0
@@ -109,7 +110,8 @@ async def test_it_fills_upcoming_times_then_stops(async_db_session, fake_stories
     queue = await ChannelService.queue(db)
     assert {c.name for _, c in queue} == {"Auto"} and {s.status for s, _ in queue} == {"scheduled"}
     text = queue[0][0].description
-    assert "#mine #storytime #Shorts" in text and "GTA" not in text and "AI voice" in text
+    assert "#mine #storytime #Shorts" in text and "GTA" not in text and text.startswith("Would you open it?")
+    assert not any(word in text for word in ("AI", "Pixabay", "Reported by"))
 
     assert (await Autopilot.run(db)).videos_made == 0
 
@@ -453,3 +455,108 @@ async def test_the_timer_address_publishes_and_starts_in_the_background(async_cl
             break
         await asyncio.sleep(0.02)
     assert done == ["start"]
+
+
+# ---------------- Learning from YouTube ----------------
+
+def own(kind, views, hours=100):
+    return insights.OwnVideo(f"{kind} {views}", kind, views, timedelta(hours=hours))
+
+
+def test_the_most_watched_kind_is_made_more_often():
+    kinds = ["drama", "facts", "horror"]
+    few = [own("horror", 900), own("horror", 900), own("drama", 10)]
+    assert insights.Insights(own=few).kind_order(kinds) == kinds
+    enough = [own("horror", 900)] * 3 + [own("drama", 10)] * 3
+    assert insights.Insights(own=enough).kind_order(kinds) == ["horror", "drama", "horror", "facts"]
+    too_new = [own("horror", 900, hours=5)] * 3 + [own("drama", 10)] * 3
+    assert insights.Insights(own=too_new).kind_order(kinds) == kinds
+    assert insights.Insights(own=enough).kind_order(["horror"]) == ["horror"]
+
+
+def test_the_writer_learns_but_is_told_not_to_copy():
+    learned = insights.Insights(
+        popular={"horror": [insights.PopularVideo("He Knocked Twice", 5_000_000, "u", "c")]},
+        own=[own("horror", v) for v in (900, 700, 50, 5)],
+    )
+    prompt = stories._prompt("horror", "", [], [], learned.notes("horror"))
+    assert "He Knocked Twice (5,000,000 views)" in prompt and "Never reuse their titles" in prompt
+    assert "worked: horror 900" in prompt and "did not work: horror 5" in prompt
+    assert "Knocked" not in learned.notes("facts")
+
+
+@pytest.fixture
+def youtube(monkeypatch):
+    calls = []
+
+    def handler(request):
+        params = request.url.params
+        calls.append((request.url.path.rsplit("/", 1)[1], params.get("q")))
+        assert request.headers["Authorization"] == "Bearer token"
+        if request.url.path.endswith("/search"):
+            items = [{"id": {"videoId": i}, "snippet": {"title": f"T {i}", "channelTitle": "c"}} for i in ("a", "b", "p")]
+            return httpx.Response(200, json={"items": items})
+        views = {"a": "10", "b": "99", "p": "5", "mine": "42"}
+        return httpx.Response(200, json={"items": [
+            {"id": i, "statistics": {"viewCount": views[i]}, "status": {"privacyStatus": "private" if i == "p" else "public"}}
+            for i in params["id"].split(",")
+        ]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(insights.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    return calls
+
+
+@pytest.fixture
+async def login(async_db_session):
+    account = YouTubeAccount(
+        channel_id="UC_insights", channel_title="x", access_token=encrypt_token("token"),
+        refresh_token=encrypt_token("r"), token_expiry=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    async_db_session.add(account)
+    await async_db_session.commit()
+    yield account
+    await async_db_session.execute(delete(YouTubeAccount).where(YouTubeAccount.channel_id == "UC_insights"))
+    await async_db_session.commit()
+
+
+async def test_a_run_studies_youtube_once_and_uses_real_views(async_db_session, fake_stories, login, youtube, monkeypatch):
+    db = async_db_session
+    channel = await add_channel(db, story_types=["horror"])
+    monkeypatch.setattr(settings, "AUTOPILOT_MAX_VIDEOS_PER_RUN", 2)
+    await Autopilot.run(db)
+    assert youtube == [("search", "scary story #shorts"), ("videos", None)]
+    assert [(v.title, v.views) for v in Autopilot._studied[channel.id].popular["horror"]] == [("T b", 99), ("T a", 10)]
+
+    schedule = (await ChannelService.queue(db))[0][0]
+    schedule.is_mock, schedule.youtube_video_id, schedule.status = False, "mine", "published"
+    await db.commit()
+    learned = await insights.study(db, channel, ["horror"])
+    assert [(v.kind, v.views) for v in learned.own] == [("horror", 42)]
+
+
+async def test_videos_are_still_made_when_youtube_cannot_be_read(async_db_session, fake_stories, login, monkeypatch):
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        insights.httpx, "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(403)), **kw),
+    )
+    monkeypatch.setattr(settings, "AUTOPILOT_MAX_VIDEOS_PER_RUN", 1)
+    await add_channel(async_db_session)
+    run = await Autopilot.run(async_db_session)
+    assert (run.status, run.videos_made) == ("ok", 1)
+
+
+async def test_popular_videos_are_shown_for_any_channel(async_client, async_db_session, login, youtube):
+    channel = await add_channel(async_db_session, content_mode="manual", hashtags="#gta6 #gaming")
+    shown = (await async_client.get(f"/api/v1/channels/{channel.id}/popular")).json()
+    assert [v["title"] for v in shown] == ["T b", "T a"]
+    assert youtube[0] == ("search", "gta6 gaming #shorts")
+
+
+def test_the_description_is_only_a_teaser():
+    scenes = [{"line": f"Line {i} " + "word " * 12, "shots": ["door"]} for i in range(6)]
+    data = {"title": "T", "hook": "H", "scenes": scenes, "description": "Who knocked?\nSee https://x.y #ai"}
+    assert stories.parse_story("horror", data, []).description == "Who knocked? See"
+    del data["description"]
+    assert stories.parse_story("horror", data, []).description.startswith("Line 0 word")

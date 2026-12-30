@@ -38,14 +38,10 @@ class Story:
     searches: List[List[str]]  # for each line, things to show
     hashtags: List[str]
     credit: str
-
-    @property
-    def description(self) -> str:
-        note = "This is a fictional story written with AI." if self.kind not in GROUNDED else self.credit
-        return f"{note}\nNarrated with an AI voice. Videos from Pixabay: https://pixabay.com"
+    description: str = ""  # shown under the video. AI use is declared through YouTube's own setting instead
 
 
-def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Material]) -> str:
+def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Material], notes: str = "") -> str:
     rules = [
         f"Write {STORY_TYPES[kind]} for a vertical short video read aloud by one narrator.",
         f"The channel is about: {topic}. Stay close to that." if topic else "",
@@ -73,16 +69,25 @@ def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Mate
         "hallway' or 'police car'. Never use names, brands, abstract ideas or whole sentences. Show what the line "
         "means, and keep the same kind of place and people through the story."
     )
+    if notes:
+        rules.append(notes)
     if avoid:
         rules.append("Already used, so make something clearly different: " + "; ".join(avoid[:40]))
     rules.append(
         'Answer with JSON: {"item": number of the chosen item or 0, "title": under 70 characters, '
         '"hook": 2 to 5 words shown on screen at the start, '
+        '"description": 1 or 2 short sentences for under the video that make people curious without giving away '
+        'the ending, no hashtags or links, '
         '"scenes": [{"line": one spoken sentence, "shots": [2 or 3 searches]}], '
         '"hashtags": [3 to 5 single words]}. '
         + ("Use 6 to 12 scenes, 60 to 130 words in total." if material else "Use 9 to 13 scenes, 110 to 140 words in total.")
     )
     return "\n".join(r for r in rules if r)
+
+
+def _clean_description(text: Any) -> str:
+    text = re.sub(r"https?://\S+|#\w+", "", str(text or ""))
+    return re.sub(r"\s+", " ", text).strip()[:300]
 
 
 def parse_story(kind: str, data: Dict[str, Any], material: List[sources.Material]) -> Optional[Story]:
@@ -110,10 +115,11 @@ def parse_story(kind: str, data: Dict[str, Any], material: List[sources.Material
         lines=[line for line, _ in scenes], searches=[searches for _, searches in scenes],
         hashtags=[re.sub(r"\W", "", str(t)) for t in data.get("hashtags") or []][:5],
         credit=chosen.credit if chosen else "",
+        description=_clean_description(data.get("description")) or scenes[0][0],
     )
 
 
-async def write_story(kind: str, topic: str, avoid: List[str]) -> Optional[Story]:
+async def write_story(kind: str, topic: str, avoid: List[str], notes: str = "") -> Optional[Story]:
     material: List[sources.Material] = []
     if kind in GROUNDED:
         used = {a.lower() for a in avoid}
@@ -126,7 +132,7 @@ async def write_story(kind: str, topic: str, avoid: List[str]) -> Optional[Story
     error: Optional[AIError] = None
     for _ in range(2):
         try:
-            return parse_story(kind, await ask_json(_prompt(kind, topic, avoid, material)), material)
+            return parse_story(kind, await ask_json(_prompt(kind, topic, avoid, material, notes)), material)
         except AIError as exc:
             error = exc
     raise error or AIError("No story.")
