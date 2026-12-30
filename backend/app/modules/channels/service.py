@@ -32,7 +32,7 @@ from app.modules.distribution.service import (
 AWAITING = "awaiting_approval"
 UPLOADED = "uploaded"  # on YouTube already, which makes it public at its scheduled time
 OCCUPYING = (AWAITING, "scheduled", "publishing", UPLOADED, "published")
-UPLOAD_AHEAD = timedelta(hours=48)
+UPLOAD_AHEAD = timedelta(hours=96)  # more than AUTOPILOT_HOURS_AHEAD, so finished videos never wait here
 MIN_LEAD = timedelta(minutes=20)
 STATE_TTL_SECONDS = 900
 STUCK_AFTER = timedelta(minutes=30)

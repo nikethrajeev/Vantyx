@@ -55,7 +55,7 @@ def missing_setup(channel: Channel) -> List[str]:
 
 
 async def start_if_needed(db: AsyncSession) -> bool:
-    """Start a video run on GitHub when one is due. Called by an outside timer, because GitHub's own is unreliable."""
+    """Start a video run on GitHub when one is due. Called from every scheduled wake-up, because GitHub skips many of them."""
     global _last_start
     now = datetime.now(timezone.utc)
     if not (settings.GITHUB_REPOSITORY and settings.GITHUB_WORKFLOW_PAT):

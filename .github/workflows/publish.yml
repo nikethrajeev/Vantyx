@@ -10,6 +10,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write # to start the autopilot when a channel needs videos
 
 jobs:
   publish:
@@ -23,6 +24,7 @@ jobs:
       TASK_EXECUTION_MODE: github_actions
       CELERY_ALWAYS_EAGER: "false"
       GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_WORKFLOW_PAT: ${{ github.token }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       DATABASE_SYNC_URL: ${{ secrets.DATABASE_SYNC_URL }}
       SECRET_KEY: ${{ secrets.SECRET_KEY }}

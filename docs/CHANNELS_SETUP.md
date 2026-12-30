@@ -3,7 +3,7 @@
 Everything here is free. Once it is set up, no computer of yours has to be on:
 
 - **GitHub Actions** makes videos several times a day. Its timer often runs late.
-- **YouTube** gets approved public videos up to 2 days early and publishes them itself, exactly on time.
+- **YouTube** gets approved public videos up to 4 days early and publishes them itself, exactly on time.
 - **Render** runs the dashboard. It may sleep, and posting still works.
 
 VANTYX starts in **practice mode**: it does everything except really post. You turn that off in step 7.
@@ -74,16 +74,17 @@ Google allows 100 uploads a day, shared by all your YouTube channels.
 2. In GitHub > **Actions** > **Autopilot - make videos**, press **Run workflow**. Watch the results on the Channels page.
 3. When you like them, set `MOCK_YOUTUBE_PUBLISHING` and `MOCK_INSTAGRAM_PUBLISHING` to `false`, **both** as GitHub variables and in Render.
 
-## 8. The timer that makes it fully automatic
+## 8. How it keeps running by itself
 
-GitHub's own timer skips many runs, so use a free outside timer such as [cron-job.org](https://cron-job.org/):
+GitHub skips many of its scheduled runs, so VANTYX does not depend on any single one:
 
-- Address: `https://vantyx-xni7.onrender.com/api/v1/distribution/publish-due?background=true`
-- Method: `POST`, with the header `X-Cron-Secret` set to the `CRON_SECRET` value from Render
-- Times: minutes 0 and 2 of every hour. The first call wakes the free server, the second one does the work.
+- Videos are made up to 3 days ahead, and YouTube publishes them at the exact time.
+- Every scheduled run, of either workflow, starts a new video run when a channel needs one.
 
-Calling more often keeps the server awake all day and uses up Render's free hours, which all your services share.
-Each call posts due videos and starts a new video run when a channel needs one.
+**Instagram** cannot publish at a set time by itself, so its posts may be hours late. To fix that, use a free timer such
+as [cron-job.org](https://cron-job.org/): a `POST` to
+`https://vantyx-xni7.onrender.com/api/v1/distribution/publish-due?background=true` with the header `X-Cron-Secret` set
+to Render's `CRON_SECRET`, at minutes 0 and 2 of every hour. Calling more often uses up Render's free hours.
 
 ## Good to know
 

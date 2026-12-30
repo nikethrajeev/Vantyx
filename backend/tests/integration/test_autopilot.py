@@ -53,6 +53,7 @@ async def setup(async_db_session, monkeypatch, tmp_path):
     for name, value in {
         "GEMINI_API_KEY": "k", "PIXABAY_API_KEY": "k", "MOCK_YOUTUBE_PUBLISHING": True,
         "MOCK_INSTAGRAM_PUBLISHING": True, "EXPORT_DIR": str(tmp_path), "AUTOPILOT_MAX_VIDEOS_PER_RUN": 8,
+        "AUTOPILOT_HOURS_AHEAD": 30,
     }.items():
         monkeypatch.setattr(settings, name, value)
     yield

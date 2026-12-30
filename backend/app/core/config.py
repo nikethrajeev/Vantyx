@@ -197,7 +197,7 @@ class Settings(BaseSettings):
     PIXABAY_API_KEY: str = Field(default="", description="Free Pixabay key for stock footage")
     CONTACT_URL: str = Field(default="https://github.com/nikethrajeev/Vantyx", description="Public page Wikimedia can use to reach the owner; their API policy requires one")
     AUTOPILOT_REGION: str = Field(default="US", description="Country whose trends feed the news stories")
-    AUTOPILOT_HOURS_AHEAD: int = Field(default=30, description="Keep posting times filled this far ahead")
+    AUTOPILOT_HOURS_AHEAD: int = Field(default=72, description="Keep posting times filled this far ahead. Generous, because free schedulers skip many runs")
     AUTOPILOT_MAX_VIDEOS_PER_RUN: int = Field(default=8, description="Most videos made in one run")
     MOCK_INSTAGRAM_PUBLISHING: bool = Field(default=True, description="Simulate Instagram posts instead of publishing them")
     INSTAGRAM_APP_ID: str = Field(default="", description="Instagram App ID from the Meta App Dashboard")
