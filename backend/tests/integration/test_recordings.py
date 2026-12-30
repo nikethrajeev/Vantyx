@@ -18,7 +18,7 @@ from app.db.models.source import VideoSource
 from app.modules.autopilot import clips, insights, recordings
 from app.modules.autopilot.llm import AIError
 from app.modules.storage.persistent_storage import PersistentStorageService
-from tests.integration.test_autopilot import make_video
+from test_autopilot import make_video
 
 API = "/api/v1/channels"
 
