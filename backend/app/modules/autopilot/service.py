@@ -140,7 +140,7 @@ class Autopilot:
             select(VideoSource).where(VideoSource.discovery_method == STORY).order_by(VideoSource.id.desc()).limit(150)
         )).scalars())
         avoid = list(dict.fromkeys(t for s in recent for t in (s.title, (s.raw_metadata or {}).get("topic")) if t))
-        kinds = [k for k in (channel.story_types or []) if k in stories.STORY_TYPES] or list(stories.STORY_TYPES)
+        kinds = [k for k in stories.STORY_TYPES if not channel.story_types or k in channel.story_types]
         made_here = sum(1 for s in recent if (s.raw_metadata or {}).get("channel_id") == channel.id)
 
         # Commit before slow work: it hands the database connection back instead of leaving it to time out

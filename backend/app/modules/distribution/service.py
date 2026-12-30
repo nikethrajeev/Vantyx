@@ -476,7 +476,7 @@ class DistributionService:
         # 7. Prevent Duplicate Scheduling
         dup_stmt = select(PublishSchedule).where(
             PublishSchedule.candidate_id == candidate_id,
-            PublishSchedule.status.in_(["awaiting_approval", "scheduled", "publishing", "published"]),
+            PublishSchedule.status.in_(["awaiting_approval", "scheduled", "publishing", "uploaded", "published"]),
         )
         if channel_id is not None:  # the same video may go to several channels, once each
             dup_stmt = dup_stmt.where(PublishSchedule.channel_id == channel_id)

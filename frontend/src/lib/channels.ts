@@ -45,7 +45,7 @@ export interface QueueItem {
   title: string;
   description: string | null;
   scheduled_time: string;
-  status: 'awaiting_approval' | 'scheduled' | 'publishing' | 'published' | 'failed';
+  status: 'awaiting_approval' | 'scheduled' | 'publishing' | 'uploaded' | 'published' | 'failed';
   publish_url: string | null;
   error_message: string | null;
   is_mock: boolean;

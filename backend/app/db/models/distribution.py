@@ -46,7 +46,7 @@ class PublishSchedule(Base, TimestampMixin):
     privacy_status: Mapped[str] = mapped_column(String(32), default="private", nullable=False)  # private | public | unlisted
     status: Mapped[str] = mapped_column(
         String(32), default="scheduled", index=True, nullable=False
-    )  # awaiting_approval | scheduled | publishing | published | failed | cancelled
+    )  # awaiting_approval | scheduled | publishing | uploaded | published | failed | cancelled
     youtube_video_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     publish_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

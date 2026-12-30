@@ -28,6 +28,7 @@ const STATUS: Record<QueueItem['status'], string> = {
   awaiting_approval: 'Needs your OK',
   scheduled: 'Scheduled',
   publishing: 'Posting now',
+  uploaded: 'On YouTube already. It goes public at this time',
   published: 'Posted',
   failed: 'Failed',
 };
@@ -261,7 +262,7 @@ const QueueCard: React.FC<{ item: QueueItem; act: (work: () => Promise<unknown>)
         <p className="whitespace-pre-line break-words text-xs text-vantyx-textSecondary">{item.description}</p>
         <p className={`text-xs ${item.status === 'failed' ? 'text-rose-400' : 'text-vantyx-accent'}`}>
           {STATUS[item.status]}
-          {item.status === 'published' && item.is_mock && ' (practice run, nothing was really posted)'}
+          {(item.status === 'published' || item.status === 'uploaded') && item.is_mock && ' (practice run, nothing was really posted)'}
           {item.error_message && `: ${item.error_message}`}
         </p>
         <div className="flex flex-wrap gap-2">
@@ -343,7 +344,7 @@ export const ChannelsView: React.FC = () => {
 
   const shown = queue.filter((item) => filter === null || item.channel_id === filter);
   const waiting = shown.filter((i) => i.status === 'awaiting_approval' || i.status === 'failed');
-  const upcoming = shown.filter((i) => i.status === 'scheduled' || i.status === 'publishing').reverse();
+  const upcoming = shown.filter((i) => ['scheduled', 'publishing', 'uploaded'].includes(i.status)).reverse();
   const posted = shown.filter((i) => i.status === 'published');
 
   return (

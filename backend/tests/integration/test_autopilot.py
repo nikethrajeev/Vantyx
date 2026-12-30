@@ -17,7 +17,7 @@ from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
 from app.db.session import get_async_engine
-from app.modules.autopilot import clips, llm, sources, stories
+from app.modules.autopilot import clips, footage, llm, sources, stories
 from app.modules.autopilot.clips import Moment, parse_moments
 from app.modules.autopilot.llm import AIError
 from app.modules.autopilot.service import Autopilot
@@ -25,10 +25,12 @@ from app.modules.autopilot.sources import Material, ReusableVideo
 from app.modules.autopilot.stories import Story, parse_story
 from app.modules.channels import publishers
 from app.modules.channels.service import ChannelService
+from app.modules.production.captions import Word
 from app.modules.production.hd_rendering_engine import HDRenderingEngine
+from app.modules.production.quality_gate import QualityControlService
 from app.modules.storage.persistent_storage import PersistentStorageService
 
-SCENES = [{"line": "This is a spoken line with nine words here", "search": "city night"}] * 7
+SCENES = [{"line": "This is a spoken line with nine words here", "shots": ["city night", "rain window"]}] * 7
 
 
 def open_connections() -> int:
@@ -71,7 +73,7 @@ def fake_stories(monkeypatch, async_db_session):
     async def write(kind, topic, avoid):
         assert open_connections() == 0
         kinds.append(kind)
-        return Story(kind, f"t{len(kinds)}", f"Title {len(kinds)}", "Hook", ["a"], ["b"], ["storytime"], "Reported by X")
+        return Story(kind, f"t{len(kinds)}", f"Title {len(kinds)}", "Hook", ["a"], [["b"]], ["storytime"], "Reported by X")
 
     async def film(story, voice, destination):
         assert open_connections() == 0
@@ -101,7 +103,7 @@ async def test_it_fills_upcoming_times_then_stops(async_db_session, fake_stories
 
     run = await Autopilot.run(db)
     assert (run.status, run.videos_made) == ("ok", expected)
-    assert fake_stories[:3] == ["horror", "facts", "horror"]
+    assert fake_stories[:3] == ["facts", "horror", "facts"]
     queue = await ChannelService.queue(db)
     assert {c.name for _, c in queue} == {"Auto"} and {s.status for s, _ in queue} == {"scheduled"}
     text = queue[0][0].description
@@ -238,18 +240,30 @@ def test_trends_need_more_than_one_headline():
     assert [(m.topic, m.credit) for m in sources.parse_trends(xml)] == [("b", "Reported by S")]
 
 
-async def test_ai_waits_out_the_free_limit(monkeypatch):
-    replies = iter([
-        httpx.Response(429),
-        httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "x", "thought": True}, {"text": '{"a": 1}'}]}}]}),
-        httpx.Response(400, text="bad key"),
-    ])
+async def test_ai_moves_to_another_model_when_the_free_limit_is_reached(monkeypatch):
+    answer = {"candidates": [{"content": {"parts": [{"text": "x", "thought": True}, {"text": '{"a": 1}'}]}}]}
+    asked = []
+
+    def handler(request):
+        model = request.url.path.split("/models/")[1].split(":")[0]
+        asked.append(model)
+        return {"first": httpx.Response(429), "retired": httpx.Response(404)}.get(model, httpx.Response(200, json=answer))
+
     real = httpx.AsyncClient
-    monkeypatch.setattr(
-        llm.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(lambda r: next(replies)), **kw)
-    )
-    monkeypatch.setattr(llm, "RETRY_WAITS", (0, 0, 0))
+    monkeypatch.setattr(llm.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(llm, "RETRY_WAITS", (0,))
+    monkeypatch.setattr(settings, "GEMINI_MODEL", "first")
+    monkeypatch.setattr(settings, "GEMINI_BACKUP_MODELS", "retired, works")
     assert await llm.ask_json("hi") == {"a": 1}
+    assert asked == ["first", "retired", "works"]
+
+    monkeypatch.setattr(settings, "GEMINI_BACKUP_MODELS", "")
+    with pytest.raises(AIError, match="limit is used up"):
+        await llm.ask_json("hi")
+    monkeypatch.setattr(
+        llm.httpx, "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(400, text="bad key")), **kw),
+    )
     with pytest.raises(AIError, match="bad key"):
         await llm.ask_json("hi")
 
@@ -279,26 +293,105 @@ async def test_every_channel_type_survives_a_database_round_trip(async_db_sessio
     assert row.story_types == ["news"]
 
 
-async def test_stock_footage_picks_a_sharp_file_and_never_repeats(monkeypatch, tmp_path):
+def stock(number, tags, duration=20.0):
+    return sources.StockVideo(number, tags, f"https://cdn.example/{number}", f"https://cdn.example/{number}.jpg", duration)
+
+
+async def test_stock_search_drops_videos_about_something_else(monkeypatch):
     def size(height, megabytes, name):
         return {"url": f"https://cdn.example/{name}", "height": height, "size": megabytes * 1024 * 1024}
 
     hits = [
-        {"id": 1, "videos": {"large": size(2160, 200, "huge"), "medium": size(1080, 20, "good"), "tiny": size(540, 2, "t")}},
-        {"id": 2, "videos": {"large": {"url": "", "size": 0, "height": 0}, "tiny": size(540, 2, "t")}},
+        {"id": 1, "tags": "mosque, dome, abu dhabi", "videos": {"medium": size(1080, 20, "mosque")}},
+        {"id": 2, "tags": "school, children", "videos": {"medium": size(1080, 20, "school")}},
+        {"id": 3, "tags": "old schools, teacher", "videos": {"large": size(2160, 200, "huge"), "medium": size(1080, 9, "best")}},
+        {"id": 4, "tags": "school teacher", "videos": {"tiny": size(540, 2, "blurry")}},
     ]
     searches = []
 
     def handler(request):
-        if request.url.host == "pixabay.com":
-            searches.append(request.url.params["q"])
-            return httpx.Response(200, json={"hits": hits})
-        return httpx.Response(200, content=request.url.path.encode())
+        searches.append(request.url.params["q"])
+        return httpx.Response(200, json={"hits": hits})
 
     monkeypatch.setattr(sources, "_stock_results", {})
-    used, target = set(), tmp_path / "clip.mp4"
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        assert await sources.stock_clip(client, "city", used, target)
-        assert target.read_bytes() == b"/good"
-        assert not await sources.stock_clip(client, "city", used, target)
-    assert searches == ["city"]
+        for _ in range(2):
+            found = await sources.search_stock(client, "school teacher")
+    assert [v.link.rsplit("/", 1)[1] for v in found] == ["best", "school"]
+    assert len(searches) == 1
+
+
+def test_long_lines_get_several_short_shots():
+    shots = footage.plan_shots(["short", "long"], [["a"], ["b", "c"]], [2.0, 10.8])
+    assert [(s.line, s.search) for s in shots] == [("short", "a"), ("long", "b"), ("long", "c"), ("long", "b")]
+    assert sum(s.seconds for s in shots) == pytest.approx(12.8)
+    assert max(s.seconds for s in shots) < 5
+
+
+@pytest.fixture
+def library(monkeypatch):
+    videos = {"door": [stock(1, "door"), stock(2, "door")], "scream": [stock(3, "mosque")], "night sky": [stock(9, "sky")]}
+
+    async def search(client, query):
+        return videos.get(query, [])
+
+    async def thumbnail(client, video):
+        return b"jpeg"
+
+    monkeypatch.setattr(footage, "search_stock", search)
+    monkeypatch.setattr(footage, "fetch_thumbnail", thumbnail)
+
+
+async def test_the_ai_sees_the_footage_and_can_reject_it(library, monkeypatch):
+    seen = {}
+
+    async def ask(prompt, temperature, images):
+        seen["labels"] = [label for label, _ in images]
+        return {"picks": {"1": "B", "2": "none", "3": "none", "x": 1}}
+
+    monkeypatch.setattr(footage, "ask_json", ask)
+    shots = [footage.Shot("He knocked", "old door", 3), footage.Shot("He knocked", "scream", 3), footage.Shot("Silence", "hush", 3)]
+    await footage.choose_footage(None, shots)
+    assert seen["labels"] == ["Shot 1, option A:", "Shot 1, option B:", "Shot 2, option A:"]
+    # 1: the AI's pick. 2: rejected, so the same line keeps playing. 3: nothing found, so a calm background
+    assert [s.video.id for s in shots] == [2, 2, 9]
+    assert [s.start for s in shots] == [1.0, 4.0, 1.0]
+
+
+async def test_footage_still_works_without_the_ai(library, monkeypatch):
+    async def ask(*args, **kwargs):
+        raise AIError("limit")
+
+    monkeypatch.setattr(footage, "ask_json", ask)
+    shots = [footage.Shot("a", "door", 3), footage.Shot("b", "door", 3)]
+    await footage.choose_footage(None, shots)
+    assert [s.video.id for s in shots] == [1, 9]
+
+
+async def test_a_whole_story_video_is_assembled(monkeypatch, tmp_path):
+    clip = tmp_path / "clip.mp4"
+    make_video(clip, "1280x720", 6)
+
+    def narrate(lines, voice, destination):
+        subprocess.run(
+            [settings.get_ffmpeg_executable(), "-y", "-f", "lavfi", "-i", "sine=duration=12", str(destination)],
+            capture_output=True, check=True,
+        )
+        return [4.0, 8.0], [Word(0, 4, "Hello"), Word(4, 12, "world")]
+
+    async def choose(client, shots):
+        for number, shot in enumerate(shots):
+            shot.video, shot.start = stock(number, ""), float(number)
+
+    async def download(client, url, destination, limit):
+        destination.write_bytes(clip.read_bytes())
+
+    monkeypatch.setattr(stories.voice, "narrate", narrate)
+    monkeypatch.setattr(stories, "choose_footage", choose)
+    monkeypatch.setattr(sources, "download", download)
+    story = Story("drama", "t", "T", "Hook", ["one", "two"], [["a"], ["b", "c"]], [], "")
+    target = tmp_path / "out.mp4"
+    assert await stories.make_story_video(story, "", target) == 12.0
+    report = QualityControlService.inspect_media_file(str(target))
+    assert report.is_valid, report.rejection_reasons
+    assert (report.width, report.height) == (1080, 1920) and report.duration_seconds == pytest.approx(12, abs=0.2)

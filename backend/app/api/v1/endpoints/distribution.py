@@ -471,16 +471,9 @@ async def _publish_due(db: AsyncSession) -> dict:
     from app.modules.channels.service import ChannelService
 
     await ChannelService.fail_interrupted(db)
+    await ChannelService.settle_uploaded(db)
     now_utc = datetime.now(timezone.utc)
-    from sqlalchemy import select
-    from app.db.models.distribution import PublishSchedule
-
-    stmt = select(PublishSchedule).where(
-        PublishSchedule.status == "scheduled",
-        PublishSchedule.scheduled_time <= now_utc,
-    ).order_by(PublishSchedule.scheduled_time.asc())
-
-    due_schedules = list((await db.execute(stmt)).scalars().all())
+    due_schedules = await ChannelService.due_schedules(db)
     results = []
 
     for schedule in due_schedules:

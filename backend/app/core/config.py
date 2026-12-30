@@ -193,6 +193,7 @@ class Settings(BaseSettings):
     YOUTUBE_CLIENT_SECRET: str = Field(default="", description="Google OAuth2 Client Secret for publishing")
     YOUTUBE_REDIRECT_URI: str = Field(default="http://localhost:8000/api/v1/distribution/oauth/callback", description="OAuth callback redirect URI")
     GEMINI_MODEL: str = Field(default="gemini-flash-latest", description="Gemini model. The 'latest' name follows Google's newest free Flash model")
+    GEMINI_BACKUP_MODELS: str = Field(default="gemini-3.6-flash,gemini-3.5-flash-lite,gemini-2.5-flash-lite", description="Free models to try, in order, when the main one reaches its limit")
     PIXABAY_API_KEY: str = Field(default="", description="Free Pixabay key for stock footage")
     CONTACT_URL: str = Field(default="https://github.com/nikethrajeev/Vantyx", description="Public page Wikimedia can use to reach the owner; their API policy requires one")
     AUTOPILOT_REGION: str = Field(default="US", description="Country whose trends feed the news stories")

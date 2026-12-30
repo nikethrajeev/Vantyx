@@ -29,7 +29,7 @@ export const AutopilotPanel: React.FC<AutopilotPanelProps> = ({ status, busy, on
           ? status.last_run_status === 'running'
             ? `Working since ${formatTime(status.last_run_at)}.`
             : `Last run ${formatTime(status.last_run_at)}: made ${status.videos_made} video${status.videos_made === 1 ? '' : 's'}.`
-          : 'It has not run yet. It runs four times a day by itself.'}
+          : 'It has not run yet. It runs several times a day by itself.'}
       </p>
       {status.problems.length > 0 && (
         <ul className="space-y-1 text-xs text-rose-400">

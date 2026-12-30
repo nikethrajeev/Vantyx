@@ -34,8 +34,9 @@ async def _file_chunks(path: str, size: int = 1024 * 1024) -> AsyncIterator[byte
 
 async def publish_youtube(
     access_token: str, path: str, title: str, description: str, tags: list[str], visibility: str,
-    ai_generated: bool = False,
+    ai_generated: bool = False, publish_at: Optional[datetime] = None,
 ) -> PublishResult:
+    """Upload a video. With `publish_at`, YouTube keeps it private and makes it public at that moment."""
     size = os.path.getsize(path)
     metadata = {
         "snippet": {
@@ -50,6 +51,9 @@ async def publish_youtube(
             "containsSyntheticMedia": ai_generated,
         },
     }
+    if publish_at:
+        metadata["status"]["privacyStatus"] = "private"  # required by YouTube for scheduled videos
+        metadata["status"]["publishAt"] = publish_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     headers = {
         "Authorization": f"Bearer {access_token}",
         "X-Upload-Content-Type": "video/mp4",

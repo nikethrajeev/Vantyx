@@ -2,7 +2,8 @@
 
 Everything here is free. Once it is set up, no computer of yours has to be on:
 
-- **GitHub Actions** makes videos 4 times a day and posts due videos about every 15 minutes.
+- **GitHub Actions** makes videos several times a day. Its timer often runs late.
+- **YouTube** gets approved public videos up to 2 days early and publishes them itself, exactly on time.
 - **Render** runs the dashboard. It may sleep, and posting still works.
 
 VANTYX starts in **practice mode**: it does everything except really post. You turn that off in step 7.

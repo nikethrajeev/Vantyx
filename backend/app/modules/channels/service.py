@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator, Dict, Iterable, List, Optional, Set
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import auth
@@ -30,7 +30,10 @@ from app.modules.distribution.service import (
 )
 
 AWAITING = "awaiting_approval"
-OCCUPYING = (AWAITING, "scheduled", "publishing", "published")
+UPLOADED = "uploaded"  # on YouTube already, which makes it public at its scheduled time
+OCCUPYING = (AWAITING, "scheduled", "publishing", UPLOADED, "published")
+UPLOAD_AHEAD = timedelta(hours=48)
+MIN_LEAD = timedelta(minutes=20)
 STATE_TTL_SECONDS = 900
 STUCK_AFTER = timedelta(minutes=30)
 INSTAGRAM_REFRESH_BEFORE = timedelta(days=20)
@@ -263,6 +266,41 @@ class ChannelService:
     # ---------------- Publishing ----------------
 
     @staticmethod
+    async def due_schedules(db: AsyncSession) -> List[PublishSchedule]:
+        """Approved videos to post now, including YouTube videos that can be handed over early.
+
+        Free schedulers run late, sometimes by hours. YouTube publishes on time by itself once it has the video.
+        """
+        now = datetime.now(timezone.utc)
+        rows = await db.execute(
+            select(PublishSchedule)
+            .outerjoin(Channel, Channel.id == PublishSchedule.channel_id)
+            .where(
+                PublishSchedule.status == "scheduled",
+                or_(
+                    PublishSchedule.scheduled_time <= now,
+                    and_(
+                        Channel.platform == "youtube", Channel.is_active.is_(True),
+                        PublishSchedule.privacy_status == "public",
+                        PublishSchedule.scheduled_time <= now + UPLOAD_AHEAD,
+                    ),
+                ),
+            )
+            .order_by(PublishSchedule.scheduled_time.asc())
+        )
+        return list(rows.scalars())
+
+    @staticmethod
+    async def settle_uploaded(db: AsyncSession) -> None:
+        """Mark videos as posted once YouTube has made them public."""
+        await db.execute(
+            update(PublishSchedule)
+            .where(PublishSchedule.status == UPLOADED, PublishSchedule.scheduled_time <= datetime.now(timezone.utc))
+            .values(status="published")
+        )
+        await db.commit()
+
+    @staticmethod
     async def fail_interrupted(db: AsyncSession) -> None:
         """Surface uploads cut off by a restart. Never auto-retried, to avoid posting twice."""
         await db.execute(
@@ -304,6 +342,11 @@ class ChannelService:
             if not job or job.is_synthetic:
                 raise PublishError("The video is missing or is test footage.")
 
+            when = _utc(schedule.scheduled_time)
+            early = (
+                channel.platform == "youtube" and schedule.privacy_status == "public"
+                and when > datetime.now(timezone.utc) + MIN_LEAD
+            )
             mock = force_mock or cls.is_mock(channel)
             if mock:
                 fake = f"mock_{uuid.uuid4().hex[:11]}"
@@ -311,14 +354,14 @@ class ChannelService:
             elif not channel.is_connected:
                 raise PublishError(f"Connect '{channel.name}' first.")
             elif channel.platform == "youtube":
-                result = await cls._publish_youtube(db, channel, job, schedule)
+                result = await cls._publish_youtube(db, channel, job, schedule, when if early else None)
             else:
                 result = await cls._publish_instagram(db, channel, job, schedule)
 
             schedule.youtube_video_id = result.external_id
             schedule.publish_url = result.url
             schedule.is_mock = mock
-            schedule.status = "published"
+            schedule.status = UPLOADED if early else "published"
             schedule.error_message = None
             upload.status = "verified"
         except Exception as exc:
@@ -341,7 +384,8 @@ class ChannelService:
 
     @staticmethod
     async def _publish_youtube(
-        db: AsyncSession, channel: Channel, job: RenderJob, schedule: PublishSchedule
+        db: AsyncSession, channel: Channel, job: RenderJob, schedule: PublishSchedule,
+        publish_at: Optional[datetime],
     ) -> PublishResult:
         from app.modules.storage.persistent_storage import PersistentStorageService
 
@@ -358,7 +402,7 @@ class ChannelService:
         await db.commit()
         return await publish_youtube(
             token, path, schedule.title, schedule.description or "", tags, schedule.privacy_status,
-            ai_generated=ai_generated,
+            ai_generated=ai_generated, publish_at=publish_at,
         )
 
     @staticmethod

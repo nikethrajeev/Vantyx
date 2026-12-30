@@ -1,6 +1,5 @@
 """Finds story material and reusable footage from free, keyless or free-key services."""
 
-import random
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -107,6 +106,15 @@ async def fact_material() -> List[Material]:
 
 # ---------------- Stock footage ----------------
 
+@dataclass
+class StockVideo:
+    id: int
+    tags: str
+    link: str
+    thumbnail: str
+    duration: float
+
+
 def best_stock_file(video: Dict[str, Any]) -> Optional[str]:
     """Pick the sharpest version that is not too big. Wide videos are cropped, so height matters most."""
     files = [
@@ -116,22 +124,41 @@ def best_stock_file(video: Dict[str, Any]) -> Optional[str]:
     return max(files, key=lambda f: f["height"])["url"] if files else None
 
 
-async def stock_clip(client: httpx.AsyncClient, search: str, used: Set[int], destination: Path) -> bool:
-    """Download one Pixabay video matching the search."""
+def _relevance(search: str, tags: str) -> float:
+    """Share of the searched words that the video is tagged with."""
+    words = [w.rstrip("s") for w in re.findall(r"[a-z]+", search.lower())]
+    tagged = {w.rstrip("s") for w in re.findall(r"[a-z]+", tags.lower())}
+    return sum(w in tagged for w in words) / len(words) if words else 0.0
+
+
+async def search_stock(client: httpx.AsyncClient, search: str) -> List[StockVideo]:
+    """Pixabay videos for a search, best tag match first. Poor matches are dropped."""
     if search not in _stock_results:
         data = await _get_json(client, PIXABAY, params={
             "key": settings.PIXABAY_API_KEY.strip(), "q": search[:100], "video_type": "film",
-            "safesearch": "true", "per_page": 20,
+            "safesearch": "true", "per_page": 30,
         })
         _stock_results[search] = data.get("hits", [])
-    options = [(v["id"], best_stock_file(v)) for v in _stock_results[search] if v["id"] not in used]
-    options = [(video_id, link) for video_id, link in options if link]
-    if not options:
-        return False
-    video_id, link = random.choice(options[:6])
-    used.add(video_id)
-    await download(client, link, destination, MAX_STOCK_BYTES * 2)  # listed sizes are approximate
-    return True
+    found = []
+    for hit in _stock_results[search]:
+        link = best_stock_file(hit)
+        small = hit.get("videos", {}).get("tiny") or hit.get("videos", {}).get("small") or {}
+        if link and _relevance(search, hit.get("tags", "")) >= 0.5:
+            found.append(StockVideo(
+                hit["id"], hit.get("tags", ""), link, small.get("thumbnail") or "", float(hit.get("duration") or 0)
+            ))
+    return sorted(found, key=lambda v: -_relevance(search, v.tags))
+
+
+async def fetch_thumbnail(client: httpx.AsyncClient, video: StockVideo) -> Optional[bytes]:
+    if not video.thumbnail:
+        return None
+    try:
+        response = await client.get(video.thumbnail, follow_redirects=True)
+        response.raise_for_status()
+        return response.content if len(response.content) < 400_000 else None
+    except httpx.HTTPError:
+        return None
 
 
 async def download(client: httpx.AsyncClient, url: str, destination: Path, limit: int) -> None:

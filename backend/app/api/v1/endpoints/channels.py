@@ -150,6 +150,7 @@ async def start_autopilot():
 
 @router.get("/queue", response_model=List[QueueItem])
 async def get_queue(limit: int = Query(100, ge=1, le=300), db: AsyncSession = Depends(get_db)):
+    await ChannelService.settle_uploaded(db)
     return [_item(s, c) for s, c in await ChannelService.queue(db, limit)]
 
 

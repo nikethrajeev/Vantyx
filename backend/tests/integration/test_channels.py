@@ -149,7 +149,7 @@ async def test_each_youtube_channel_uses_its_own_login(async_client, async_db_se
     db = async_db_session
     sent = []
 
-    async def fake_upload(token, path, title, description, tags, visibility, ai_generated=False):
+    async def fake_upload(token, path, title, description, tags, visibility, ai_generated=False, publish_at=None):
         assert open_connections() == 0
         sent.append((token, visibility))
         return PublishResult(f"vid{len(sent)}", "https://youtube.com/shorts/x")
@@ -305,6 +305,70 @@ async def test_interrupted_upload_is_flagged_not_repeated(async_client, async_db
     await ChannelService.fail_interrupted(async_db_session)
     await async_db_session.refresh(schedule)
     assert schedule.status == "failed"
+
+
+async def test_youtube_gets_approved_videos_early_and_publishes_them_itself(
+    async_client, async_db_session, video, monkeypatch
+):
+    monkeypatch.setattr(settings, "MOCK_YOUTUBE_PUBLISHING", False)
+    db = async_db_session
+    sent = []
+
+    async def fake_upload(*args, ai_generated=False, publish_at=None):
+        sent.append(publish_at)
+        return PublishResult("vid", "https://youtube.com/shorts/vid")
+
+    monkeypatch.setattr("app.modules.channels.service.publish_youtube", fake_upload)
+    soon = await make_channel(async_client, auto_approve=True)
+    waiting = await make_channel(async_client)
+    unlisted = await make_channel(async_client, auto_approve=True, visibility="unlisted")
+    instagram = await make_channel(async_client, "instagram", auto_approve=True)
+    account = YouTubeAccount(
+        channel_id=f"UC_{uuid.uuid4().hex[:8]}", channel_title="x", access_token=encrypt_token("t"),
+        token_expiry=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    db.add(account)
+    await db.commit()
+    await ChannelService.attach_youtube(db, await db.get(Channel, soon["id"]), account)
+    items = (await queue(async_client, video, soon, waiting, unlisted, instagram)).json()
+    first = await db.get(PublishSchedule, next(i["id"] for i in items if i["channel_id"] == soon["id"]))
+    first.scheduled_time = datetime.now(timezone.utc) + timedelta(hours=5)
+    await db.commit()
+    when = first.scheduled_time
+
+    result = (await async_client.post("/api/v1/distribution/publish-due")).json()
+    assert [r["status"] for r in result["results"]] == ["uploaded"]  # only the approved public YouTube one
+    assert sent == [when]
+    assert (await async_client.post("/api/v1/distribution/publish-due")).json()["total_due"] == 0
+
+    await make_due(db, first.id)
+    states = {i["channel_id"]: i["status"] for i in (await async_client.get(f"{API}/queue")).json()}
+    assert states[soon["id"]] == "published"
+    assert states[waiting["id"]] == "awaiting_approval"
+    assert states[unlisted["id"]] == states[instagram["id"]] == "scheduled"
+    assert len(sent) == 1
+
+
+async def test_scheduled_youtube_uploads_are_private_until_their_time(monkeypatch, tmp_path):
+    seen = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((await request.aread()).replace(b" ", b""))
+        if request.method == "POST":
+            return httpx.Response(200, headers={"Location": "https://upload.example/s"})
+        return httpx.Response(200, json={"id": "v"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        publishers.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    path = tmp_path / "v.mp4"
+    path.write_bytes(b"x")
+    india = timezone(timedelta(hours=5, minutes=30))
+    await publishers.publish_youtube(
+        "t", str(path), "T", "D", [], "public", publish_at=datetime(2027, 1, 1, 10, 0, tzinfo=india)
+    )
+    assert b'"privacyStatus":"private"' in seen[0] and b'"publishAt":"2027-01-01T04:30:00Z"' in seen[0]
 
 
 # ---------------- Sign-in ----------------
