@@ -70,7 +70,7 @@ async def _look(client: httpx.AsyncClient, shots: List[Shot], options: List[List
         "These pictures are stock videos that could play during a narrated short video.\n" + script + "\n"
         "For every shot pick the option that best fits what the voice says and the mood of the whole story. Prefer "
         "sharp, lively pictures with people or action. Reject options that would confuse a viewer, such as the wrong "
-        "place, religion, country, era or mood. Avoid two shots in a row that look alike. "
+        "place, religion, country, era or mood, and any that are almost black or badly blurred. Avoid two shots in a row that look alike. "
         'Answer with JSON: {"picks": {"1": "A", "2": "none", ...}} with one entry for every shot.',
         temperature=0.2, images=images,
     )
