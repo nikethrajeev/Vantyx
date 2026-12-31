@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Recording, listRecordings, uploadComparison, uploadRecording } from '@/lib/channels';
+import { Recording, deleteRecording, listRecordings, uploadComparison, uploadRecording } from '@/lib/channels';
 
 const STATUS: Record<Recording['status'], string> = {
   uploading: 'Upload not finished',
@@ -7,6 +7,7 @@ const STATUS: Record<Recording['status'], string> = {
   working: 'Making clips',
   done: 'Done',
   failed: 'No clips',
+  library: 'Used in new videos',
 };
 
 /** Upload your own video; VANTYX cuts it into clips that wait for your OK. */
@@ -14,14 +15,16 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
   const [items, setItems] = useState<Recording[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [second, setSecond] = useState<File | null>(null);
-  const [comparing, setComparing] = useState(false);
+  const [mode, setMode] = useState<'clips' | 'compare' | 'library'>('clips');
+  const [credit, setCredit] = useState('');
+  const comparing = mode === 'compare';
   const [labels, setLabels] = useState<[string, string]>(['GTA 5', 'GTA 6']);
   const [note, setNote] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
   const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
 
   const load = useCallback(
-    () => listRecordings().then((all) => setItems(all.filter((r) => r.channel_id === channelId).slice(0, 5))),
+    () => listRecordings().then((all) => setItems(all.filter((r) => r.channel_id === channelId))),
     [channelId]
   );
   useEffect(() => {
@@ -35,8 +38,14 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
     setProgress(0);
     try {
       if (comparing && second) await uploadComparison(channelId, [file, second], labels, note, setProgress);
-      else await uploadRecording(channelId, file, note, setProgress);
-      setMessage({ error: false, text: 'Uploaded. Your clips appear under “Needs you” in about 15 to 40 minutes.' });
+      else await uploadRecording(channelId, file, note, setProgress, { library: mode === 'library', credit });
+      setMessage({
+        error: false,
+        text:
+          mode === 'library'
+            ? 'Uploaded. New videos on this channel use it as their background.'
+            : 'Uploaded. Your clips appear under “Needs you” in about 15 to 40 minutes.',
+      });
       setFile(null);
       setSecond(null);
       setNote('');
@@ -56,15 +65,24 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
           Upload a video you recorded or made yourself, or one its owner allowed you to use in writing. Best under 15
           minutes; at most 1 GB.
         </p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={comparing}
-            disabled={progress !== null}
-            onChange={(e) => setComparing(e.target.checked)}
-          />
-          Compare two videos on a split screen
-        </label>
+        {(
+          [
+            ['clips', 'Cut the best moments into clips'],
+            ['compare', 'Compare two videos on a split screen'],
+            ['library', 'Keep it as gameplay for all new videos'],
+          ] as const
+        ).map(([value, label]) => (
+          <label key={value} className="flex items-center gap-2">
+            <input
+              type="radio"
+              name={`use-${channelId}`}
+              checked={mode === value}
+              disabled={progress !== null}
+              onChange={() => setMode(value)}
+            />
+            {label}
+          </label>
+        ))}
         <input
           key={file ? 'chosen' : 'empty'}
           type="file"
@@ -100,6 +118,18 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
             </div>
           </>
         )}
+        {mode === 'library' ? (
+          <textarea
+            aria-label="Credit for the description"
+            placeholder="Credit its owner asks for. It is added to the description of every video that uses it."
+            rows={3}
+            maxLength={300}
+            value={credit}
+            disabled={progress !== null}
+            onChange={(e) => setCredit(e.target.value)}
+            className="w-full rounded border border-vantyx-border bg-vantyx-surface px-3 py-2"
+          />
+        ) : (
         <input
           aria-label="What is it about?"
           placeholder="What is it about? Example: GTA 5 vs GTA 6 police"
@@ -109,13 +139,14 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
           onChange={(e) => setNote(e.target.value)}
           className="w-full rounded border border-vantyx-border bg-vantyx-surface px-3 py-2"
         />
+        )}
         {progress === null ? (
           <button
             type="submit"
             disabled={!file || (comparing && !second)}
             className="rounded bg-vantyx-accent px-3 py-1.5 font-medium text-black disabled:opacity-50"
           >
-            {comparing ? 'Upload and compare' : 'Upload and make clips'}
+            {{ clips: 'Upload and make clips', compare: 'Upload and compare', library: 'Add to the library' }[mode]}
           </button>
         ) : (
           <p role="status">
@@ -130,10 +161,22 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
         </p>
       )}
       <ul className="space-y-1">
-        {items.map((r) => (
+        {[...items.filter((r) => r.status === 'library'), ...items.filter((r) => r.status !== 'library').slice(0, 5)].map((r) => (
           <li key={r.id} className="break-words">
             {r.name}: <span className="text-vantyx-accent">{STATUS[r.status]}{r.status === 'done' && `, ${r.clips} clips`}</span>
             {r.problem && <span className="text-vantyx-textSecondary"> ({r.problem})</span>}
+            {r.status === 'library' && (
+              <button
+                type="button"
+                className="ml-2 underline"
+                onClick={() =>
+                  window.confirm(`Delete ${r.name} from the gameplay library?`) &&
+                  deleteRecording(r.id).then(load).catch((err) => setMessage({ error: true, text: err.message }))
+                }
+              >
+                Delete
+              </button>
+            )}
           </li>
         ))}
       </ul>

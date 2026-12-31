@@ -223,7 +223,7 @@ def _recording(source: VideoSource) -> Recording:
     meta = source.raw_metadata
     return Recording(
         id=source.id, channel_id=meta["channel_id"], name=source.title, status=meta["status"],
-        clips=meta.get("clips", 0), problem=meta.get("problem"), part_bytes=recordings.PART_BYTES,
+        clips=meta.get("clips", 0), problem=meta.get("problem"), credit=meta.get("credit") or "", part_bytes=recordings.PART_BYTES,
     )
 
 
@@ -236,14 +236,15 @@ async def _get_recording(db: AsyncSession, source_id: int) -> VideoSource:
 
 @router.get("/recordings", response_model=List[Recording])
 async def list_recordings(db: AsyncSession = Depends(get_db)):
-    return [_recording(s) for s in await recordings.recent(db, 20) if s.raw_metadata["status"] != recordings.PAIRED]
+    return [_recording(s) for s in await recordings.recent(db, 100) if s.raw_metadata["status"] != recordings.PAIRED]
 
 
 @router.post("/{channel_id}/recordings", response_model=Recording, status_code=status.HTTP_201_CREATED)
 async def begin_recording(channel_id: int, data: RecordingCreate, db: AsyncSession = Depends(get_db)):
     try:
         return _recording(await recordings.begin(
-            db, await _get(db, channel_id), data.filename, data.size, data.note, data.label, data.compare_to
+            db, await _get(db, channel_id), data.filename, data.size, data.note, data.label, data.compare_to,
+            data.library, data.credit,
         ))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -266,12 +267,22 @@ async def add_recording_part(source_id: int, number: int, request: Request, db: 
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Storage did not answer. Try again.")
 
 
+@router.delete("/recordings/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_recording(source_id: int, db: AsyncSession = Depends(get_db)):
+    try:
+        await recordings.remove(db, await _get_recording(db, source_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
 @router.post("/recordings/{source_id}/finish", response_model=Recording)
 async def finish_recording(source_id: int, db: AsyncSession = Depends(get_db)):
     from app.core.github_dispatch import dispatch_workflow
 
     source = await _get_recording(db, source_id)
     await recordings.finish(db, source)
+    if source.raw_metadata["status"] == recordings.LIBRARY:
+        return _recording(source)
     started, message = await dispatch_workflow("autopilot.yml", {"only": "recordings"})
     if not started:  # the next scheduled run picks it up
         logger.warning(f"[Recordings] Could not start right away: {message}")

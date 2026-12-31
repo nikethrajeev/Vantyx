@@ -90,7 +90,8 @@ export interface Recording {
   id: number;
   channel_id: number;
   name: string;
-  status: 'uploading' | 'waiting' | 'working' | 'done' | 'failed';
+  status: 'uploading' | 'waiting' | 'working' | 'done' | 'failed' | 'library';
+  credit?: string;
   clips: number;
   problem: string | null;
   part_bytes: number;
@@ -98,13 +99,16 @@ export interface Recording {
 
 export const listRecordings = () => request<Recording[]>(`${BASE}/recordings`);
 
+export const deleteRecording = (id: number) => send<void>(`/recordings/${id}`, 'DELETE');
+
 /** Send a video in small parts, repeating a part when the connection drops. */
 export async function uploadRecording(
   channelId: number, file: File, note: string, onProgress: (percent: number) => void,
-  extra: { label?: string; compare_to?: number; hold?: boolean } = {}
+  extra: { label?: string; compare_to?: number; hold?: boolean; library?: boolean; credit?: string } = {}
 ): Promise<Recording> {
   const recording = await send<Recording>(`/${channelId}/recordings`, 'POST', {
     filename: file.name.slice(-255), size: file.size, note, label: extra.label ?? '', compare_to: extra.compare_to ?? null,
+    library: extra.library ?? false, credit: extra.credit ?? '',
   });
   const parts = Math.ceil(file.size / recording.part_bytes);
   for (let n = 0; n < parts; n++) {

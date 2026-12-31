@@ -128,13 +128,16 @@ class RecordingCreate(BaseModel):
     note: str = Field("", max_length=300)
     label: str = Field("", max_length=24)
     compare_to: Optional[int] = None
+    library: bool = False
+    credit: str = Field("", max_length=300)
 
 
 class Recording(BaseModel):
     id: int
     channel_id: int
     name: str
-    status: str  # uploading | waiting | working | done | failed
+    status: str  # uploading | waiting | working | done | failed | library
+    credit: str = ""
     clips: int = 0
     problem: Optional[str] = None
     part_bytes: int

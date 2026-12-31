@@ -109,6 +109,13 @@ other tools using the same Google project share them, so VANTYX falls back to Mi
 **Split screen:** press **Make clips from my video**, tick **Compare two videos on a split screen**, and choose both. VANTYX
 writes the commentary and picks matching moments. Use only videos you made, or whose owner agreed in writing.
 
+## 12. Gameplay library
+
+Press **Make clips from my video**, choose **Keep it as gameplay for all new videos**, and add the credit its owner asks
+for. From then on every new video on that channel shows moments from the library instead of stock footage, and the credit
+is added to its description. Only add videos you recorded, or whose creator allows reuse in writing. The library holds
+6 GB. Several videos give more variety.
+
 ## Good to know
 
 - **News** uses only headlines and Wikipedia text, and skips deaths, crime, politics and health. AI can still get things wrong, so look at your channel now and then.

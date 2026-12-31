@@ -16,7 +16,8 @@ from app.db.models.production import RenderJob
 from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
-from app.modules.autopilot import clips, compare, insights, recordings
+from app.modules.autopilot import clips, compare, footage, insights, recordings, stories
+from app.modules.autopilot.gameplay import Gameplay, _moments
 from app.modules.autopilot.llm import AIError
 from app.modules.production.captions import Word
 from app.modules.storage.persistent_storage import PersistentStorageService
@@ -216,3 +217,54 @@ async def test_two_videos_become_one_split_screen(async_client, async_db_session
 
     again = await async_client.post(f"{API}/{channel.id}/recordings", json={"filename": "c.mp4", "size": 9, "compare_to": top})
     assert again.status_code == 400
+
+
+async def test_library_gameplay_is_the_background_and_gets_its_credit(async_client, async_db_session, setup, monkeypatch, tmp_path):
+    db = async_db_session
+    channel, storage, started = setup
+    make_video(tmp_path / "ramp.mp4", "1280x720", 60)
+    data = (tmp_path / "ramp.mp4").read_bytes()
+    credit = "Gameplay Provided by : Dope\nhttps://youtube.com/@Dope"
+    begun = (await async_client.post(f"{API}/{channel.id}/recordings", json={
+        "filename": "ramp.mp4", "size": len(data), "library": True, "credit": credit,
+    })).json()
+    for n in range(0, len(data), begun["part_bytes"]):
+        await async_client.put(f"{API}/recordings/{begun['id']}/parts/{n // begun['part_bytes']}", content=data[n : n + begun["part_bytes"]])
+    kept = (await async_client.post(f"{API}/recordings/{begun['id']}/finish")).json()
+    assert (kept["status"], started) == ("library", [])
+    assert await recordings.process_waiting(db) == 0 and storage.files  # it stays
+
+    assert await recordings.fetch_library(db, channel.id + 1, tmp_path) == []
+    library = await recordings.fetch_library(db, channel.id, tmp_path)
+    seen = []
+
+    async def ask(prompt, images=(), **kwargs):
+        seen.append(images)
+        return {"picks": {str(i): "none" if i == 2 else "B" for i in range(1, 10)}}
+
+    def narrate(lines, voice, destination):
+        subprocess.run(
+            [settings.get_ffmpeg_executable(), "-y", "-f", "lavfi", "-i", "sine=duration=16", str(destination)],
+            capture_output=True, check=True,
+        )
+        return [8.0, 8.0], [Word(0, 1, "Hi")]
+
+    monkeypatch.setattr(footage, "ask_json", ask)
+    monkeypatch.setattr(stories.voice, "narrate", narrate)
+    story = stories.Story("drama", "t", "T", "H", ["one", "two"], [["a"], ["b"]], [], "", description="Look!")
+    target = tmp_path / "out.mp4"
+    assert await stories.make_story_video(story, "", target, library) == 16.0
+    assert story.description == f"Look!\n\n{credit}" and target.stat().st_size > 100_000
+    assert len(seen[0]) >= 8 and all(jpeg[:2] == b"\xff\xd8" for _, jpeg in seen[0])
+
+    assert (await async_client.delete(f"{API}/recordings/{begun['id']}")).status_code == 204
+    assert not storage.files and (await async_client.get(f"{API}/recordings")).json() == []
+
+
+def test_moments_never_overlap():
+    rows = _moments([Gameplay(Path("a"), 60, ""), Gameplay(Path("b"), 40, "")], [4.0] * 6)
+    times = sorted((v.link, float(v.tags)) for row in rows for v in row)
+    assert len({v.id for row in rows for v in row}) == len(times)
+    assert all(b[1] - a[1] >= 4.0 for a, b in zip(times, times[1:]) if a[0] == b[0])
+    with pytest.raises(RuntimeError, match="too short"):
+        _moments([Gameplay(Path("a"), 20, "")], [4.0] * 6)

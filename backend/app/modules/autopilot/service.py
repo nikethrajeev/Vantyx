@@ -1,6 +1,7 @@
 """Keeps every automatic channel's upcoming posting times filled with new videos."""
 
 import asyncio
+import shutil
 import subprocess
 import tempfile
 import uuid
@@ -20,7 +21,8 @@ from app.db.models.production import RenderJob
 from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
-from app.modules.autopilot import clips, insights, stories
+from app.modules.autopilot import clips, insights, recordings, stories
+from app.modules.autopilot.gameplay import Gameplay
 from app.modules.autopilot.llm import AIError
 from app.modules.autopilot.recordings import OWN
 from app.modules.channels.service import ChannelService
@@ -84,13 +86,16 @@ async def start_if_needed(db: AsyncSession) -> bool:
 
 
 class Autopilot:
+    _libraries: Dict[int, List[Gameplay]] = {}  # fetched once per channel and run
+    _folder: Optional[Path] = None
     _studied: Dict[int, insights.Insights] = {}  # one look at YouTube per channel and run
 
     @classmethod
     async def run(cls, db: AsyncSession) -> AutomationRun:
         """One pass over all automatic channels. One channel's trouble never stops the others."""
         await cls._close_stale_runs(db)
-        cls._studied = {}
+        cls._studied, cls._libraries = {}, {}
+        cls._folder = Path(tempfile.mkdtemp(prefix="gameplay"))
         run = AutomationRun(problems=[])
         db.add(run)
         await db.commit()
@@ -122,6 +127,7 @@ class Autopilot:
                     problems.append(f"{name}: {exc if known else type(exc).__name__}"[:400])
             waiting = still_waiting
 
+        shutil.rmtree(cls._folder, ignore_errors=True)
         try:
             await cls._free_storage(db)
         except Exception as exc:
@@ -198,7 +204,9 @@ class Autopilot:
         name = f"story_{uuid.uuid4().hex[:12]}"
         path = Path(settings.EXPORT_DIR).resolve() / f"{name}.mp4"
         path.parent.mkdir(parents=True, exist_ok=True)
-        length = await stories.make_story_video(story, channel.voice or "", path)
+        if channel.id not in cls._libraries:
+            cls._libraries[channel.id] = await recordings.fetch_library(db, channel.id, cls._folder)
+        length = await stories.make_story_video(story, channel.voice or "", path, cls._libraries[channel.id])
         source = await cls._add_source(
             db, name, story.title, story.description, STORY, "https://pixabay.com", length,
             {"channel_id": channel.id, "topic": story.topic, "kind": story.kind, "hashtags": story.hashtags},

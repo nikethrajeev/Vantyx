@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import httpx
 
@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.modules.autopilot import sources, voice
 from app.modules.autopilot.beat import STYLES, make_beat
 from app.modules.autopilot.footage import Shot, choose_footage, plan_shots
+from app.modules.autopilot.gameplay import Gameplay, choose_gameplay
 from app.modules.autopilot.llm import AIError, ask_json
 from app.modules.production.captions import HOOK_SECONDS, Label, Word, build_ass
 
@@ -198,11 +199,11 @@ def fact_labels(parts: List[int], lengths: List[float]) -> List[Label]:
     return [label._replace(start=max(label.start, HOOK_SECONDS)) for label in labels if label.end > HOOK_SECONDS]
 
 
-def _assemble(folder: Path, shots: List[Shot], destination: Path) -> None:
+def _assemble(folder: Path, shots: List[Shot], destination: Path, gameplay: bool = False) -> None:
     for i, shot in enumerate(shots):
         _ffmpeg([
-            "-stream_loop", "-1", "-ss", f"{shot.start:.3f}", "-i", f"clip{i}.mp4", "-t", f"{shot.seconds:.3f}", "-an",
-            "-vf", f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},fps=30,setsar=1,format=yuv420p",
+            "-stream_loop", "-1", "-ss", f"{shot.start:.3f}", "-i", str(Path(shot.video.link).resolve()) if gameplay else f"clip{i}.mp4", "-t", f"{shot.seconds:.3f}", "-an",
+            "-vf", f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},fps={60 if gameplay else 30},setsar=1,format=yuv420p",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", f"part{i}.mp4",
         ], folder)
     join_parts(folder, len(shots), destination)
@@ -230,9 +231,11 @@ def join_parts(folder: Path, count: int, destination: Path) -> None:
     ], folder)
 
 
-async def make_story_video(story: Story, voice_name: str, destination: Path) -> float:
-    """Create the finished vertical video. Returns its length in seconds."""
-    if not settings.PIXABAY_API_KEY:
+async def make_story_video(
+    story: Story, voice_name: str, destination: Path, library: Sequence[Gameplay] = ()
+) -> float:
+    """Create the finished vertical video. Returns its length in seconds. Gameplay from a `library` adds its credit."""
+    if not library and not settings.PIXABAY_API_KEY:
         raise RuntimeError("PIXABAY_API_KEY is not set.")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -248,14 +251,18 @@ async def make_story_video(story: Story, voice_name: str, destination: Path) -> 
                 make_beat, style, sum(lengths), [label.start for label in labels] + [spoken], folder / "beat.wav"
             )
         shots = plan_shots(story.lines, story.searches, lengths)
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            await choose_footage(client, shots)
-            for i, shot in enumerate(shots):
-                await sources.download(
-                    client, shot.video.link, folder / f"clip{i}.mp4", sources.MAX_STOCK_BYTES * 2  # listed sizes are rough
-                )
+        if library:
+            credits = await choose_gameplay(list(library), shots)
+            story.description = "\n\n".join([story.description, *credits])
+        else:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                await choose_footage(client, shots)
+                for i, shot in enumerate(shots):
+                    await sources.download(
+                        client, shot.video.link, folder / f"clip{i}.mp4", sources.MAX_STOCK_BYTES * 2  # listed sizes are rough
+                    )
         ending = Word(spoken, sum(lengths), story.ending) if gaming and story.ending else None
         captions = build_ass(words, story.hook or None, WIDTH, HEIGHT, gaming, labels, ending) or ""
         (folder / "captions.ass").write_text(captions, encoding="utf-8")
-        await asyncio.to_thread(_assemble, folder, shots, destination)
+        await asyncio.to_thread(_assemble, folder, shots, destination, bool(library))
     return sum(lengths)

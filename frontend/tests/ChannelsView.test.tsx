@@ -92,6 +92,29 @@ describe('ChannelsView', () => {
     expect(sent[1][1]).toMatchObject({ filename: 'six.mp4', label: 'GTA 6', compare_to: 10 });
   });
 
+  it('keeps gameplay with its credit for all new videos', async () => {
+    const sent: any[] = [];
+    const kept = { id: 5, channel_id: 1, name: 'Mega ramp', status: 'library', clips: 0, problem: null, part_bytes: 100 };
+    global.fetch = vi.fn((url: any, init?: any) => {
+      if (init?.method) sent.push([init.method, url.split('/channels')[1], init.method === 'POST' && init.body ? JSON.parse(init.body) : null]);
+      if (init?.method === 'PUT' || init?.method === 'DELETE') return json({}, 204);
+      if (url.endsWith('/recordings')) return init?.method ? json(kept) : json([kept]);
+      return url.endsWith('/autopilot') ? json(autopilot) : url.endsWith('/channels') ? json([channel]) : url.endsWith('/queue') ? json([]) : json(kept);
+    }) as any;
+    render(<ChannelsView />);
+    fireEvent.click(await screen.findByText('Make clips from my video'));
+    fireEvent.click(screen.getByLabelText('Keep it as gameplay for all new videos'));
+    fireEvent.change(screen.getByLabelText('Your video'), { target: { files: [new File(['a'], 'ramp.mp4')] } });
+    fireEvent.change(screen.getByLabelText('Credit for the description'), { target: { value: 'By Dope' } });
+    fireEvent.click(await screen.findByText('Add to the library'));
+    expect(await screen.findByText(/use it as their background/)).toBeInTheDocument();
+    expect(sent[0][2]).toMatchObject({ library: true, credit: 'By Dope' });
+    window.confirm = () => true;
+    const row = (await screen.findByText('Used in new videos')).closest('li')!;
+    fireEvent.click(row.querySelector('button')!);
+    await waitFor(() => expect(sent.at(-1).slice(0, 2)).toEqual(['DELETE', '/recordings/5']));
+  });
+
   it('schedules a video for the time you pick, in India time', async () => {
     const calls: string[] = [];
     global.fetch = vi.fn((url: any, init?: any) => {

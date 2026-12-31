@@ -6,6 +6,7 @@ the parts, makes the clips and deletes the recording.
 
 import asyncio
 import math
+import random
 import re
 import subprocess
 import tempfile
@@ -23,6 +24,7 @@ from app.db.models.channel import Channel
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
 from app.modules.autopilot import clips, compare, insights
+from app.modules.autopilot.gameplay import Gameplay
 from app.modules.channels.service import ChannelService
 from app.modules.storage.persistent_storage import PersistentStorageService
 
@@ -33,6 +35,9 @@ MAX_CLIPS = 5
 MAX_TRIES = 3
 ABANDONED = timedelta(days=1)
 UPLOADING, WAITING, WORKING, DONE, FAILED = "uploading", "waiting", "working", "done", "failed"
+LIBRARY = "library"  # kept, as background for every new video on its channel
+MAX_LIBRARY_BYTES = 6 * 1024 * 1024 * 1024  # the free storage is 10 GB
+PER_RUN = 3  # library videos fetched for one run
 PAIRED = "paired"  # the top half of a comparison; the bottom half carries the work
 
 
@@ -60,7 +65,8 @@ async def recent(db: AsyncSession, limit: int = 50) -> List[VideoSource]:
 # ---------------- Uploading ----------------
 
 async def begin(
-    db: AsyncSession, channel: Channel, filename: str, size: int, note: str, label: str = "", compare_to: Optional[int] = None
+    db: AsyncSession, channel: Channel, filename: str, size: int, note: str, label: str = "", compare_to: Optional[int] = None,
+    library: bool = False, credit: str = "",
 ) -> VideoSource:
     """Start an upload. With `compare_to`, this video is shown below that earlier one."""
     from app.modules.autopilot.service import Autopilot
@@ -68,6 +74,10 @@ async def begin(
     _storage()
     if not 0 < size <= MAX_BYTES:
         raise ValueError("The video must be smaller than 1 GB. Export it smaller, or cut it in two.")
+    if library:
+        kept = sum(s.raw_metadata["size"] for s in await recent(db, 500) if s.raw_metadata.get("library"))
+        if kept + size > MAX_LIBRARY_BYTES:
+            raise ValueError("The gameplay library is full (6 GB). Delete a video first.")
     if compare_to is not None:
         other = await db.get(VideoSource, compare_to)
         if not other or other.discovery_method != OWN or other.raw_metadata["status"] != UPLOADING:
@@ -76,7 +86,8 @@ async def begin(
     return await Autopilot._add_source(
         db, f"own_{uuid.uuid4().hex[:16]}", name, "", OWN, "own-recording", 0,
         {"channel_id": channel.id, "note": note.strip()[:300], "size": size, "parts": math.ceil(size / PART_BYTES),
-         "status": UPLOADING, "tries": 0, "label": label.strip()[:24], "compare_to": compare_to},
+         "status": UPLOADING, "tries": 0, "label": label.strip()[:24], "compare_to": compare_to,
+         "library": library, "credit": credit.strip()[:300]},
         attribution=None, license_note="Uploaded by the owner as their own recording.",
     )
 
@@ -102,12 +113,37 @@ async def add_part(db: AsyncSession, source: VideoSource, number: int, data: byt
 
 async def finish(db: AsyncSession, source: VideoSource) -> None:
     if source.raw_metadata["status"] == UPLOADING:
-        _update(source, status=WAITING)
+        _update(source, status=LIBRARY if source.raw_metadata.get("library") else WAITING)
         if source.raw_metadata.get("compare_to"):
             other = await db.get(VideoSource, source.raw_metadata["compare_to"])
             if other:
                 _update(other, status=PAIRED)
         await db.commit()
+
+
+async def remove(db: AsyncSession, source: VideoSource) -> None:
+    """Forget a library video or an upload that was not finished."""
+    if source.raw_metadata["status"] not in (LIBRARY, UPLOADING, FAILED):
+        raise ValueError("This video is being used right now.")
+    await _delete_parts(source)
+    await db.delete(source)
+    await db.commit()
+
+
+async def fetch_library(db: AsyncSession, channel_id: int, folder: Path) -> List[Gameplay]:
+    """A few random library videos of a channel, ready to cut from."""
+    items = [
+        s for s in await recent(db, 500)
+        if s.raw_metadata["status"] == LIBRARY and s.raw_metadata["channel_id"] == channel_id
+    ]
+    chosen = random.sample(items, min(PER_RUN, len(items)))
+    client = _storage() if chosen else None
+    await db.commit()
+    found = []
+    for source in chosen:
+        path = folder / f"{source.video_id}.mp4"
+        found.append(Gameplay(path, await _fetch(client, source, path), source.raw_metadata["credit"]))
+    return found
 
 
 async def _delete_parts(source: VideoSource) -> None:

@@ -56,10 +56,17 @@ async def _options(client: httpx.AsyncClient, shots: List[Shot]) -> List[List[St
 
 async def _look(client: httpx.AsyncClient, shots: List[Shot], options: List[List[StockVideo]]) -> Dict[int, int]:
     """Let the AI see the candidates. Returns the chosen option for each shot, or -1 when none fits."""
-    pairs = [(s, o, video) for s, videos in enumerate(options) for o, video in enumerate(videos)]
-    pictures = await asyncio.gather(*(fetch_thumbnail(client, video) for _, _, video in pairs))
+    found = await asyncio.gather(*(fetch_thumbnail(client, video) for videos in options for video in videos))
+    pictures = iter(found)
+    return await pick_by_eye(shots, options, [[next(pictures) for _ in videos] for videos in options])
+
+
+async def pick_by_eye(
+    shots: List[Shot], options: List[List[StockVideo]], pictures: List[List[Optional[bytes]]]
+) -> Dict[int, int]:
+    pairs = [(s, o, jpeg) for s, row in enumerate(pictures) for o, jpeg in enumerate(row)]
     images, size = [], 0
-    for (s, o, _), jpeg in zip(pairs, pictures):
+    for s, o, jpeg in pairs:
         if jpeg and size + len(jpeg) <= MAX_PICTURE_BYTES:
             size += len(jpeg)
             images.append((f"Shot {s + 1}, option {LETTERS[o]}:", jpeg))

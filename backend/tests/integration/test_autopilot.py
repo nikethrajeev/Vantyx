@@ -78,7 +78,7 @@ def fake_stories(monkeypatch, async_db_session):
         kinds.append(kind)
         return Story(kind, f"t{len(kinds)}", f"Title {len(kinds)}", "Hook", ["a"], [["b"]], ["storytime"], "Reported by X", "Would you open it?")
 
-    async def film(story, voice, destination):
+    async def film(story, voice, destination, library=()):
         assert open_connections() == 0
         make_video(destination, "720x1280", 20)
         return 20.0
