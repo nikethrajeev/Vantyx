@@ -70,6 +70,28 @@ describe('ChannelsView', () => {
     ]);
   }, 10000);
 
+  it('uploads two videos for a split screen', async () => {
+    const sent: any[] = [];
+    let id = 10;
+    global.fetch = vi.fn((url: any, init?: any) => {
+      if (init?.method === 'PUT') return json({}, 204);
+      if (init?.method) sent.push([url, init.body ? JSON.parse(init.body) : null]);
+      const recording = { id: init?.method ? id++ : 1, channel_id: 1, name: 'x', status: 'waiting', clips: 0, problem: null, part_bytes: 100 };
+      if (url.endsWith('/recordings')) return init?.method ? json(recording) : json([]);
+      return url.endsWith('/autopilot') ? json(autopilot) : url.endsWith('/channels') ? json([channel]) : url.endsWith('/queue') ? json([]) : json(recording);
+    }) as any;
+    render(<ChannelsView />);
+    fireEvent.click(await screen.findByText('Make clips from my video'));
+    fireEvent.click(screen.getByLabelText('Compare two videos on a split screen'));
+    fireEvent.change(screen.getByLabelText('Your video'), { target: { files: [new File(['a'], 'five.mp4')] } });
+    fireEvent.change(screen.getByLabelText('Second video, shown below'), { target: { files: [new File(['b'], 'six.mp4')] } });
+    fireEvent.click(await screen.findByText('Upload and compare'));
+    expect(await screen.findByText(/^Uploaded\./)).toBeInTheDocument();
+    expect(sent.map(([url]) => url.split('/channels')[1])).toEqual(['/1/recordings', '/1/recordings', '/recordings/11/finish']);
+    expect(sent[0][1]).toMatchObject({ filename: 'five.mp4', label: 'GTA 5', compare_to: null });
+    expect(sent[1][1]).toMatchObject({ filename: 'six.mp4', label: 'GTA 6', compare_to: 10 });
+  });
+
   it('schedules a video for the time you pick, in India time', async () => {
     const calls: string[] = [];
     global.fetch = vi.fn((url: any, init?: any) => {

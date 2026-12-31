@@ -12,7 +12,7 @@ import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,8 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.logging import logger
 from app.db.models.channel import Channel
+from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
-from app.modules.autopilot import clips, insights
+from app.modules.autopilot import clips, compare, insights
+from app.modules.channels.service import ChannelService
 from app.modules.storage.persistent_storage import PersistentStorageService
 
 OWN = "own_recording"
@@ -31,6 +33,7 @@ MAX_CLIPS = 5
 MAX_TRIES = 3
 ABANDONED = timedelta(days=1)
 UPLOADING, WAITING, WORKING, DONE, FAILED = "uploading", "waiting", "working", "done", "failed"
+PAIRED = "paired"  # the top half of a comparison; the bottom half carries the work
 
 
 def _storage():
@@ -56,17 +59,24 @@ async def recent(db: AsyncSession, limit: int = 50) -> List[VideoSource]:
 
 # ---------------- Uploading ----------------
 
-async def begin(db: AsyncSession, channel: Channel, filename: str, size: int, note: str) -> VideoSource:
+async def begin(
+    db: AsyncSession, channel: Channel, filename: str, size: int, note: str, label: str = "", compare_to: Optional[int] = None
+) -> VideoSource:
+    """Start an upload. With `compare_to`, this video is shown below that earlier one."""
     from app.modules.autopilot.service import Autopilot
 
     _storage()
     if not 0 < size <= MAX_BYTES:
         raise ValueError("The video must be smaller than 1 GB. Export it smaller, or cut it in two.")
+    if compare_to is not None:
+        other = await db.get(VideoSource, compare_to)
+        if not other or other.discovery_method != OWN or other.raw_metadata["status"] != UPLOADING:
+            raise ValueError("Upload both videos again.")
     name = re.sub(r"\.\w{2,4}$", "", filename).strip() or "Recording"
     return await Autopilot._add_source(
         db, f"own_{uuid.uuid4().hex[:16]}", name, "", OWN, "own-recording", 0,
         {"channel_id": channel.id, "note": note.strip()[:300], "size": size, "parts": math.ceil(size / PART_BYTES),
-         "status": UPLOADING, "tries": 0},
+         "status": UPLOADING, "tries": 0, "label": label.strip()[:24], "compare_to": compare_to},
         attribution=None, license_note="Uploaded by the owner as their own recording.",
     )
 
@@ -93,6 +103,10 @@ async def add_part(db: AsyncSession, source: VideoSource, number: int, data: byt
 async def finish(db: AsyncSession, source: VideoSource) -> None:
     if source.raw_metadata["status"] == UPLOADING:
         _update(source, status=WAITING)
+        if source.raw_metadata.get("compare_to"):
+            other = await db.get(VideoSource, source.raw_metadata["compare_to"])
+            if other:
+                _update(other, status=PAIRED)
         await db.commit()
 
 
@@ -143,6 +157,9 @@ async def process_waiting(db: AsyncSession) -> int:
         await db.commit()
         if result["status"] != WAITING:
             await _delete_parts(source)
+            other = await db.get(VideoSource, meta["compare_to"]) if meta.get("compare_to") else None
+            if other:
+                await _delete_parts(other)
     return made
 
 
@@ -156,6 +173,51 @@ def _duration(path: Path) -> float:
     return int(found[1]) * 3600 + int(found[2]) * 60 + float(found[3]) if found else 0.0
 
 
+async def _fetch(client: Any, source: VideoSource, path: Path) -> float:
+    """Join the uploaded parts. Returns the video's length."""
+    meta = source.raw_metadata
+    keys = [_key(source, number) for number in range(meta["parts"])]
+
+    def join() -> None:
+        with path.open("wb") as whole:
+            for key in keys:
+                part = path.with_suffix(".part")
+                client.download_file(key, str(part))
+                whole.write(part.read_bytes())
+
+    await asyncio.to_thread(join)
+    if path.stat().st_size != meta["size"]:
+        raise ValueError("The upload was incomplete. Please upload the video again.")
+    duration = await asyncio.to_thread(_duration, path)
+    if duration < clips.MIN_SECONDS:
+        raise ValueError(f"'{source.title}' is shorter than 15 seconds or cannot be read.")
+    return duration
+
+
+async def _make_comparison(
+    db: AsyncSession, channel: Channel, source: VideoSource, both: List[VideoSource], paths: List[Path], durations: List[float]
+) -> int:
+    from app.modules.autopilot.service import Autopilot
+
+    names = [s.raw_metadata.get("label") or s.title[:24] for s in both]
+    about, voice_name = source.raw_metadata["note"], channel.voice or ""
+    notes = await insights.owner_notes(db, channel)
+    plan = await compare.write_comparison(paths, durations, names, about, notes)
+    target = Path(settings.EXPORT_DIR).resolve() / f"{source.video_id}.mp4"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    length = await compare.make_comparison_video(plan, paths, durations, names, voice_name, target)
+    source.duration_seconds = int(length)
+    clip = CandidateClip(
+        source_id=source.id, start_time=0, end_time=length, duration_seconds=length, title_suggestion=plan.title,
+        overall_score=80, status="produced", rationale=plan.description or None,
+    )
+    db.add(clip)
+    await db.flush()
+    job = await Autopilot._save_video(db, clip, target)
+    await ChannelService.schedule_render(db, job, [channel.id])
+    return 1
+
+
 async def _make_clips(db: AsyncSession, source: VideoSource) -> int:
     from app.modules.autopilot.service import Autopilot
 
@@ -167,22 +229,14 @@ async def _make_clips(db: AsyncSession, source: VideoSource) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         path = folder / "recording.mp4"
-        keys = [_key(source, number) for number in range(meta["parts"])]
+        top = await db.get(VideoSource, meta["compare_to"]) if meta.get("compare_to") else None
         await db.commit()
-
-        def join() -> None:
-            with path.open("wb") as whole:
-                for key in keys:
-                    part = folder / "part"
-                    client.download_file(key, str(part))
-                    whole.write(part.read_bytes())
-
-        await asyncio.to_thread(join)
-        if path.stat().st_size != meta["size"]:
-            raise ValueError("The upload was incomplete. Please upload the video again.")
-        duration = await asyncio.to_thread(_duration, path)
-        if duration < clips.MIN_SECONDS:
-            raise ValueError("The video is shorter than 15 seconds or cannot be read.")
+        duration = await _fetch(client, source, path)
+        if meta.get("compare_to"):
+            if not top:
+                raise ValueError("The first video of the comparison is missing.")
+            other = folder / "top.mp4"
+            return await _make_comparison(db, channel, source, [top, source], [other, path], [await _fetch(client, top, other), duration])
         notes = await insights.owner_notes(db, channel)
         moments = await clips.watch_own(path, duration, source.title, meta["note"], notes, MAX_CLIPS)
         if not moments:

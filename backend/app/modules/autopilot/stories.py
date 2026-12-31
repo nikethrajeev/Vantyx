@@ -5,7 +5,7 @@ import random
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -13,11 +13,13 @@ import httpx
 
 from app.core.config import settings
 from app.modules.autopilot import sources, voice
+from app.modules.autopilot.beat import STYLES, make_beat
 from app.modules.autopilot.footage import Shot, choose_footage, plan_shots
 from app.modules.autopilot.llm import AIError, ask_json
-from app.modules.production.captions import build_ass
+from app.modules.production.captions import HOOK_SECONDS, Label, Word, build_ass
 
 WIDTH, HEIGHT = 1080, 1920
+ENDING_SECONDS = 1.2
 GROUNDED = ("news", "facts", "topic")
 STORY_TYPES = {
     # Listed in the order a channel rotates through them
@@ -40,6 +42,8 @@ class Story:
     hashtags: List[str]
     credit: str
     description: str = ""  # shown under the video. AI use is declared through YouTube's own setting instead
+    parts: List[int] = field(default_factory=list)  # for each line, the number of the fact it belongs to
+    ending: str = ""  # big words on the last picture
 
 
 def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Material], notes: str = "") -> str:
@@ -78,6 +82,16 @@ def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Mate
         "hallway' or 'police car'. Never use names, brands, abstract ideas or whole sentences. Show what the line "
         "means, and keep the same kind of place and people through the story."
     )
+    if kind == "topic":
+        rules.append(
+            "Tell it as 3 numbered surprises from the chosen item, the best one last. Give every scene a \"part\": 0 for "
+            "the opening line, then 1, 2 or 3. Never say 'number one' or 'fact one' aloud; the video shows a counter. "
+            "The opening line is under 12 words and names the topic and a surprising claim or question that the third "
+            "surprise pays off. Write short, punchy sentences like an excited friend, never like an encyclopedia. The "
+            "title is under 45 characters, concrete, and makes a clear promise. Never use 'discover', 'you never knew', "
+            "'unexpected' or 'the story of'. Also give \"ending\": 2 or 3 big words for the last picture that do not "
+            "repeat any word of the title."
+        )
     if notes:
         rules.append(notes)
     if avoid:
@@ -108,6 +122,8 @@ def parse_story(kind: str, data: Dict[str, Any], material: List[sources.Material
             (str(s["line"]).strip(), [str(q).strip()[:60] for q in s["shots"] if str(q).strip()][:3])
             for s in data["scenes"]
         ]
+        numbers = [int(s.get("part") or 0) for s in data["scenes"]]
+        parts = [number for number, (line, searches) in zip(numbers, scenes) if line and searches]
         scenes = [(line, searches) for line, searches in scenes if line and searches]
         title, hook = str(data["title"]).strip(), str(data.get("hook") or "").strip()
         item = int(data.get("item") or 0)
@@ -119,12 +135,17 @@ def parse_story(kind: str, data: Dict[str, Any], material: List[sources.Material
     if material and not 1 <= item <= len(material):
         raise AIError("The AI did not say which facts it used.")
     chosen = material[item - 1] if material else None
+    if sorted(parts) != parts or not {1, 2} <= set(parts) <= {0, 1, 2, 3}:
+        parts = []  # no counter is better than a wrong one
+    ending = str(data.get("ending") or "").strip()
+    if set(ending.lower().split()) & set(title.lower().split()) or len(ending.split()) > 4:
+        ending = ""
     return Story(
         kind=kind, topic=chosen.topic if chosen else title, title=title[:95], hook=hook[:40],
         lines=[line for line, _ in scenes], searches=[searches for _, searches in scenes],
         hashtags=[re.sub(r"\W", "", str(t)) for t in data.get("hashtags") or []][:5],
         credit=chosen.credit if chosen else "",
-        description=_clean_description(data.get("description")) or scenes[0][0],
+        description=_clean_description(data.get("description")) or scenes[0][0], parts=parts, ending=ending[:30],
     )
 
 
@@ -137,6 +158,9 @@ async def write_story(kind: str, topic: str, avoid: List[str], notes: str = "") 
         else:
             found = await (sources.news_material() if kind == "news" else sources.fact_material())
         material = [m for m in found if m.topic.lower() not in used]
+        if kind == "topic":  # two videos from the same article feel like a repeat
+            articles = {a.lower().split(":")[0] for a in avoid[:16]}
+            material = [m for m in material if m.topic.lower().split(":")[0] not in articles] or material
         random.shuffle(material)
         material = material[:15]
         if not material:
@@ -161,6 +185,19 @@ def _ffmpeg(args: List[str], folder: Path, timeout: int = 600) -> None:
         raise RuntimeError(f"Making the video failed: {result.stderr[-300:]}")
 
 
+def fact_labels(parts: List[int], lengths: List[float]) -> List[Label]:
+    """A counter at the top for as long as each fact lasts."""
+    labels, now = [], 0.0
+    for part, length in zip(parts, lengths):
+        if part and labels and labels[-1].text.endswith(str(part)):
+            labels[-1] = labels[-1]._replace(end=now + length)
+        elif part:
+            labels.append(Label(now, now + length, f"Fact #{part}", 0.11))
+        now += length
+    # The hook uses the same place during the first seconds
+    return [label._replace(start=max(label.start, HOOK_SECONDS)) for label in labels if label.end > HOOK_SECONDS]
+
+
 def _assemble(folder: Path, shots: List[Shot], destination: Path) -> None:
     for i, shot in enumerate(shots):
         _ffmpeg([
@@ -168,10 +205,25 @@ def _assemble(folder: Path, shots: List[Shot], destination: Path) -> None:
             "-vf", f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},fps=30,setsar=1,format=yuv420p",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", f"part{i}.mp4",
         ], folder)
-    (folder / "parts.txt").write_text("".join(f"file part{i}.mp4\n" for i in range(len(shots))))
+    join_parts(folder, len(shots), destination)
+
+
+def join_parts(folder: Path, count: int, destination: Path) -> None:
+    """Put the parts, the captions, the voice and, when there is one, the beat together."""
+    (folder / "parts.txt").write_text("".join(f"file part{i}.mp4\n" for i in range(count)))
+    sound = "[1:a]aresample=48000,aformat=channel_layouts=stereo"
+    music = (folder / "beat.wav").exists()
+    if music:
+        # The beat steps back whenever the voice speaks, and plays on alone at the end
+        sound += (
+            f",apad=pad_dur={ENDING_SECONDS},asplit[voice][key];"
+            "[2:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.4[beat];"
+            "[beat][key]sidechaincompress=threshold=0.02:ratio=5:attack=15:release=300[quiet];"
+            "[voice][quiet]amix=inputs=2:duration=first:normalize=0"
+        )
     _ffmpeg([
-        "-f", "concat", "-i", "parts.txt", "-i", "voice.wav",
-        "-filter_complex", "[0:v]ass=captions.ass[v];[1:a]loudnorm=I=-14:TP=-1.5:LRA=11,aformat=channel_layouts=stereo[a]",
+        "-f", "concat", "-i", "parts.txt", "-i", "voice.wav", *(["-i", "beat.wav"] if music else []),
+        "-filter_complex", f"[0:v]ass=captions.ass[v];{sound},loudnorm=I=-14:TP=-1.5:LRA=11,aformat=channel_layouts=stereo[a]",
         "-map", "[v]", "-map", "[a]", "-shortest",
         "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(destination.resolve()),
@@ -185,6 +237,16 @@ async def make_story_video(story: Story, voice_name: str, destination: Path) -> 
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         lengths, words = await asyncio.to_thread(voice.narrate, story.lines, voice_name, folder / "voice.wav")
+        gaming = story.kind == "topic"
+        spoken = sum(lengths)
+        labels: List[Label] = []
+        if gaming:
+            labels = fact_labels(story.parts, lengths)
+            lengths = [*lengths[:-1], lengths[-1] + ENDING_SECONDS]
+            style = random.choice(list(STYLES))
+            await asyncio.to_thread(
+                make_beat, style, sum(lengths), [label.start for label in labels] + [spoken], folder / "beat.wav"
+            )
         shots = plan_shots(story.lines, story.searches, lengths)
         async with httpx.AsyncClient(timeout=60.0) as client:
             await choose_footage(client, shots)
@@ -192,7 +254,8 @@ async def make_story_video(story: Story, voice_name: str, destination: Path) -> 
                 await sources.download(
                     client, shot.video.link, folder / f"clip{i}.mp4", sources.MAX_STOCK_BYTES * 2  # listed sizes are rough
                 )
-        captions = build_ass(words, story.hook or None, WIDTH, HEIGHT) or ""
+        ending = Word(spoken, sum(lengths), story.ending) if gaming and story.ending else None
+        captions = build_ass(words, story.hook or None, WIDTH, HEIGHT, gaming, labels, ending) or ""
         (folder / "captions.ass").write_text(captions, encoding="utf-8")
         await asyncio.to_thread(_assemble, folder, shots, destination)
     return sum(lengths)

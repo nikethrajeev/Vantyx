@@ -60,18 +60,18 @@ def parse_moments(data: dict, duration: float, wanted: int) -> List[Moment]:
     return moments
 
 
-def _preview(path: Path, folder: Path) -> Path:
-    """Shrink the video for the AI. Fails when there is no sound, which Shorts need."""
+def _preview(path: Path, folder: Path, sound: bool = True, limit: int = MAX_PREVIEW_BYTES) -> Path:
+    """Shrink the video for the AI. Fails when there is no `sound`, unless a voice is added later."""
     preview = folder / "preview.mp4"
     result = subprocess.run(
-        [settings.get_ffmpeg_executable(), "-y", "-loglevel", "error", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0",
+        [settings.get_ffmpeg_executable(), "-y", "-loglevel", "error", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0" if sound else "0:a:0?",
          "-vf", "scale=-2:240,fps=2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "34",
          "-c:a", "aac", "-b:a", "24k", "-ac", "1", str(preview)],
         capture_output=True, text=True, timeout=900,
     )
     if result.returncode != 0:
         raise Unusable("no usable picture and sound")
-    if preview.stat().st_size > MAX_PREVIEW_BYTES:
+    if preview.stat().st_size > limit:
         raise Unusable("too long for the AI to watch")
     return preview
 

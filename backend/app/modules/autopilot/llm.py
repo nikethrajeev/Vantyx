@@ -30,13 +30,14 @@ async def ask_json(
     video: Optional[Path] = None,
     temperature: float = 0.9,
     images: Sequence[Tuple[str, bytes]] = (),
+    videos: Sequence[Path] = (),
 ) -> Dict[str, Any]:
     """Ask for a JSON object. `images` are (label, JPEG) pairs shown before the prompt."""
     if not settings.GEMINI_API_KEY:
         raise AIError("GEMINI_API_KEY is not set.")
     parts: List[Dict[str, Any]] = []
-    if video:
-        data = base64.b64encode(await asyncio.to_thread(video.read_bytes)).decode()
+    for path in [video, *videos] if video else videos:
+        data = base64.b64encode(await asyncio.to_thread(path.read_bytes)).decode()
         parts.append({"inline_data": {"mime_type": "video/mp4", "data": data}})
     for label, jpeg in images:
         parts.append({"text": label})

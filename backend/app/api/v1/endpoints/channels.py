@@ -236,13 +236,15 @@ async def _get_recording(db: AsyncSession, source_id: int) -> VideoSource:
 
 @router.get("/recordings", response_model=List[Recording])
 async def list_recordings(db: AsyncSession = Depends(get_db)):
-    return [_recording(s) for s in await recordings.recent(db, 20)]
+    return [_recording(s) for s in await recordings.recent(db, 20) if s.raw_metadata["status"] != recordings.PAIRED]
 
 
 @router.post("/{channel_id}/recordings", response_model=Recording, status_code=status.HTTP_201_CREATED)
 async def begin_recording(channel_id: int, data: RecordingCreate, db: AsyncSession = Depends(get_db)):
     try:
-        return _recording(await recordings.begin(db, await _get(db, channel_id), data.filename, data.size, data.note))
+        return _recording(await recordings.begin(
+            db, await _get(db, channel_id), data.filename, data.size, data.note, data.label, data.compare_to
+        ))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 

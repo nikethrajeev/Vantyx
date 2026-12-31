@@ -100,6 +100,15 @@ Choose **Automatic original videos** with **True stories about the topic**, and 
 popular, writes its own script and shows it over free stock footage. It never uses other people's videos, so the pictures
 are real-life scenes, not game or film footage.
 
+## 11. The gaming look
+
+Videos about a channel's topic get a beat made from scratch, a counter for each fact, captions that pop up three words at
+a time, and big words on the last picture. The **Puck** voice comes from Google. Only about 10 requests a day are free, and
+other tools using the same Google project share them, so VANTYX falls back to Michael.
+
+**Split screen:** press **Make clips from my video**, tick **Compare two videos on a split screen**, and choose both. VANTYX
+writes the commentary and picks matching moments. Use only videos you made, or whose owner agreed in writing.
+
 ## Good to know
 
 - **News** uses only headlines and Wikipedia text, and skips deaths, crime, politics and health. AI can still get things wrong, so look at your channel now and then.

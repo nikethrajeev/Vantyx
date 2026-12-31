@@ -126,6 +126,8 @@ class RecordingCreate(BaseModel):
     filename: str = Field(..., min_length=1, max_length=255)
     size: int = Field(..., gt=0)
     note: str = Field("", max_length=300)
+    label: str = Field("", max_length=24)
+    compare_to: Optional[int] = None
 
 
 class Recording(BaseModel):

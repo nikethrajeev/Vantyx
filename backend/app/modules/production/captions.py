@@ -10,7 +10,7 @@ import tempfile
 import wave
 from functools import lru_cache
 from pathlib import Path
-from typing import List, NamedTuple, Optional
+from typing import List, NamedTuple, Optional, Sequence
 
 from app.core.config import settings
 from app.core.logging import logger
@@ -20,6 +20,18 @@ MAX_GAP_SECONDS = 0.8
 HOOK_SECONDS = 3.0
 HIGHLIGHT = r"{\c&H00D7FF&}"  # yellow, in ASS blue-green-red order
 WHITE = r"{\c&HFFFFFF&}"
+CYAN, MAGENTA = "&H00FFE500", "&H009314FF"  # the gaming look, also blue-green-red
+POP = r"{\fscx82\fscy82\t(0,70,\fscx108\fscy108)\t(70,130,\fscx100\fscy100)}"
+
+
+class Label(NamedTuple):
+    """Text shown in a coloured box, such as a counter or the name of a game."""
+
+    start: float
+    end: float
+    text: str
+    top: float  # distance from the top, as a share of the height
+    color: str = MAGENTA
 
 
 class Word(NamedTuple):
@@ -90,13 +102,13 @@ def _escape(text: str) -> str:
     return text.replace("\\", "/").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
-def _lines(words: List[Word]) -> List[List[Word]]:
+def _lines(words: List[Word], per_line: int = WORDS_PER_LINE) -> List[List[Word]]:
     lines: List[List[Word]] = []
     for word in words:
         previous = lines[-1] if lines else None
         if (
             previous is None
-            or len(previous) >= WORDS_PER_LINE
+            or len(previous) >= per_line
             or word.start - previous[-1].end > MAX_GAP_SECONDS
             or previous[-1].text.endswith((".", "!", "?"))
         ):
@@ -106,18 +118,34 @@ def _lines(words: List[Word]) -> List[List[Word]]:
     return lines
 
 
-def build_ass(words: List[Word], hook: Optional[str], width: int, height: int) -> Optional[str]:
-    """Build a subtitle file, or None when there is nothing to show."""
+def build_ass(
+    words: List[Word], hook: Optional[str], width: int, height: int,
+    gaming: bool = False, labels: Sequence[Label] = (), ending: Optional[Word] = None,
+) -> Optional[str]:
+    """Build a subtitle file, or None when there is nothing to show. `gaming` pops up three words at a time."""
     events = []
+    for label in labels:
+        place = rf"{{\an8\pos({width // 2},{round(height * label.top)})\3c{label.color[:2]}{label.color[4:]}&}}"
+        if label.color == CYAN:
+            place += r"{\c&H000000&}"  # white is hard to read on it
+        events.append(
+            f"Dialogue: 2,{_timestamp(label.start)},{_timestamp(label.end)},Label,,0,0,0,,{place}{_escape(label.text).upper()}"
+        )
+    if ending:
+        events.append(f"Dialogue: 3,{_timestamp(ending.start)},{_timestamp(ending.end)},Ending,,0,0,0,,{POP}{_escape(ending.text).upper()}")
     if hook:
         events.append(f"Dialogue: 1,{_timestamp(0)},{_timestamp(HOOK_SECONDS)},Hook,,0,0,0,,{_escape(hook).upper()}")
-    for line in _lines(words):
+    highlight = rf"{{\c&H{CYAN[4:]}&}}" if gaming else HIGHLIGHT
+    if gaming:  # before styling, because the style codes are case-sensitive
+        words = [w._replace(text=w.text.upper()) for w in words]
+    for line in _lines(words, 3 if gaming else WORDS_PER_LINE):
         for i, word in enumerate(line):
             # Each word stays highlighted until the next one starts, so the line never flickers
             until = line[i + 1].start if i + 1 < len(line) else word.end
             text = " ".join(
-                f"{HIGHLIGHT}{_escape(w.text)}{WHITE}" if j == i else _escape(w.text) for j, w in enumerate(line)
+                f"{highlight}{_escape(w.text)}{WHITE}" if j == i else _escape(w.text) for j, w in enumerate(line)
             )
+            text = POP + text if gaming and i == 0 else text
             events.append(f"Dialogue: 0,{_timestamp(word.start)},{_timestamp(until)},Caption,,0,0,0,,{text}")
     if not events:
         return None
@@ -139,8 +167,11 @@ def build_ass(words: List[Word], hook: Optional[str], width: int, height: int) -
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         # Placed clear of the buttons and titles YouTube and Instagram draw over the video
-        style("Caption", 0.036, 0.003, 2, 0.24),
+        style("Caption", 0.043 if gaming else 0.036, 0.0045 if gaming else 0.003, 2, 0.26 if gaming else 0.24),
         style("Hook", 0.044, 0.004, 8, 0.12),
+        style("Ending", 0.075, 0.006, 5, 0),
+        # BorderStyle 3 draws a filled box in the outline colour
+        style("Label", 0.031, 0.009, 8, 0.11).replace(",0,0,1,", ",0,0,3,"),
         "", "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
         *events, "",

@@ -100,10 +100,11 @@ export const listRecordings = () => request<Recording[]>(`${BASE}/recordings`);
 
 /** Send a video in small parts, repeating a part when the connection drops. */
 export async function uploadRecording(
-  channelId: number, file: File, note: string, onProgress: (percent: number) => void
+  channelId: number, file: File, note: string, onProgress: (percent: number) => void,
+  extra: { label?: string; compare_to?: number; hold?: boolean } = {}
 ): Promise<Recording> {
   const recording = await send<Recording>(`/${channelId}/recordings`, 'POST', {
-    filename: file.name.slice(-255), size: file.size, note,
+    filename: file.name.slice(-255), size: file.size, note, label: extra.label ?? '', compare_to: extra.compare_to ?? null,
   });
   const parts = Math.ceil(file.size / recording.part_bytes);
   for (let n = 0; n < parts; n++) {
@@ -122,5 +123,17 @@ export async function uploadRecording(
     }
     onProgress(Math.round(((n + 1) / parts) * 100));
   }
-  return send<Recording>(`/recordings/${recording.id}/finish`, 'POST');
+  return extra.hold ? recording : send<Recording>(`/recordings/${recording.id}/finish`, 'POST');
+}
+
+/** Upload two videos that will play above each other. */
+export async function uploadComparison(
+  channelId: number, files: [File, File], labels: [string, string], note: string, onProgress: (percent: number) => void
+): Promise<Recording> {
+  const top = await uploadRecording(channelId, files[0], note, (p) => onProgress(Math.round(p / 2)), {
+    label: labels[0], hold: true,
+  });
+  return uploadRecording(channelId, files[1], note, (p) => onProgress(50 + Math.round(p / 2)), {
+    label: labels[1], compare_to: top.id,
+  });
 }

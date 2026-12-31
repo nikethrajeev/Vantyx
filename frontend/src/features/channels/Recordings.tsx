@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Recording, listRecordings, uploadRecording } from '@/lib/channels';
+import { Recording, listRecordings, uploadComparison, uploadRecording } from '@/lib/channels';
 
 const STATUS: Record<Recording['status'], string> = {
   uploading: 'Upload not finished',
@@ -13,6 +13,9 @@ const STATUS: Record<Recording['status'], string> = {
 export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = ({ channelId, onDone }) => {
   const [items, setItems] = useState<Recording[]>([]);
   const [file, setFile] = useState<File | null>(null);
+  const [second, setSecond] = useState<File | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const [labels, setLabels] = useState<[string, string]>(['GTA 5', 'GTA 6']);
   const [note, setNote] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
   const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
@@ -27,13 +30,15 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
 
   const upload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file) return;
+    if (!file || (comparing && !second)) return;
     setMessage(null);
     setProgress(0);
     try {
-      await uploadRecording(channelId, file, note, setProgress);
+      if (comparing && second) await uploadComparison(channelId, [file, second], labels, note, setProgress);
+      else await uploadRecording(channelId, file, note, setProgress);
       setMessage({ error: false, text: 'Uploaded. Your clips appear under “Needs you” in about 15 to 40 minutes.' });
       setFile(null);
+      setSecond(null);
       setNote('');
       onDone();
     } catch (err: any) {
@@ -48,8 +53,18 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
     <div className="space-y-3 border-t border-vantyx-border pt-3 text-xs">
       <form onSubmit={upload} className="space-y-2">
         <p className="text-vantyx-textSecondary">
-          Upload a video you recorded or made yourself, with sound. Best under 15 minutes; at most 1 GB.
+          Upload a video you recorded or made yourself, or one its owner allowed you to use in writing. Best under 15
+          minutes; at most 1 GB.
         </p>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={comparing}
+            disabled={progress !== null}
+            onChange={(e) => setComparing(e.target.checked)}
+          />
+          Compare two videos on a split screen
+        </label>
         <input
           key={file ? 'chosen' : 'empty'}
           type="file"
@@ -60,6 +75,31 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
           className={file ? 'hidden' : 'block w-full'}
         />
         {file && <p className="break-words">{file.name} ({Math.ceil(file.size / 1048576)} MB)</p>}
+        {comparing && (
+          <>
+            <input
+              type="file"
+              accept="video/*"
+              aria-label="Second video, shown below"
+              disabled={progress !== null}
+              onChange={(e) => setSecond(e.target.files?.[0] ?? null)}
+              className="block w-full"
+            />
+            <div className="flex gap-2">
+              {(['Name on top', 'Name below'] as const).map((name, i) => (
+                <input
+                  key={name}
+                  aria-label={name}
+                  maxLength={24}
+                  value={labels[i]}
+                  disabled={progress !== null}
+                  onChange={(e) => setLabels(i === 0 ? [e.target.value, labels[1]] : [labels[0], e.target.value])}
+                  className="w-full min-w-0 rounded border border-vantyx-border bg-vantyx-surface px-3 py-2"
+                />
+              ))}
+            </div>
+          </>
+        )}
         <input
           aria-label="What is it about?"
           placeholder="What is it about? Example: GTA 5 vs GTA 6 police"
@@ -72,10 +112,10 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
         {progress === null ? (
           <button
             type="submit"
-            disabled={!file}
+            disabled={!file || (comparing && !second)}
             className="rounded bg-vantyx-accent px-3 py-1.5 font-medium text-black disabled:opacity-50"
           >
-            Upload and make clips
+            {comparing ? 'Upload and compare' : 'Upload and make clips'}
           </button>
         ) : (
           <p role="status">

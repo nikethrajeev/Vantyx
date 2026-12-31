@@ -1,5 +1,6 @@
 """The owner's recordings: upload in parts, clips from them, and picking a time."""
 
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -15,8 +16,9 @@ from app.db.models.production import RenderJob
 from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
-from app.modules.autopilot import clips, insights, recordings
+from app.modules.autopilot import clips, compare, insights, recordings
 from app.modules.autopilot.llm import AIError
+from app.modules.production.captions import Word
 from app.modules.storage.persistent_storage import PersistentStorageService
 from test_autopilot import make_video
 
@@ -162,3 +164,55 @@ async def test_it_reads_the_channels_own_results():
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         videos = await insights.channel_videos(client)
     assert [(v.title, v.views) for v in videos] == [("a & me", 7)] and videos[0].age > insights.SETTLED
+
+
+async def test_two_videos_become_one_split_screen(async_client, async_db_session, setup, monkeypatch, tmp_path):
+    pytest.importorskip("numpy")
+    channel, storage, started = setup
+    make_video(tmp_path / "a.mp4", "1280x720", 16)
+    make_video(tmp_path / "b.mp4", "720x1280", 18)
+    asked = []
+
+    async def ask(prompt, videos=(), **kwargs):
+        asked.append((prompt, len(videos)))
+        scenes = [{"line": "ten plain words that fit on the small screen here", "top_start": i * 3, "bottom_start": 99} for i in range(5)]
+        return {"title": "Cops then and now", "hook": "Spot it", "description": "Who wins?", "ending": "No escape", "scenes": scenes}
+
+    def narrate(lines, voice, destination):
+        make_video(tmp_path / "voice.mp4", "320x240", 16)
+        subprocess.run(
+            [settings.get_ffmpeg_executable(), "-y", "-i", str(tmp_path / "voice.mp4"), "-vn", str(destination)],
+            capture_output=True, check=True,
+        )
+        return [3.2] * 5, [Word(0, 1, "Look")]
+
+    monkeypatch.setattr(compare, "ask_json", ask)
+    monkeypatch.setattr(compare.voice, "narrate", narrate)
+
+    async def send(name, **extra):
+        data = (tmp_path / name).read_bytes()
+        begun = (await async_client.post(
+            f"{API}/{channel.id}/recordings", json={"filename": name, "size": len(data), "note": "police", **extra}
+        )).json()
+        for n in range(0, len(data), begun["part_bytes"]):
+            part = f"{API}/recordings/{begun['id']}/parts/{n // begun['part_bytes']}"
+            assert (await async_client.put(part, content=data[n : n + begun["part_bytes"]])).status_code == 204
+        return begun["id"]
+
+    top = await send("a.mp4", label="GTA 5")
+    bottom = await send("b.mp4", label="GTA 6", compare_to=top)
+    await async_client.post(f"{API}/recordings/{bottom}/finish")
+    assert len(started) == 1
+    assert await recordings.process_waiting(async_db_session) == 1
+    assert "first video is GTA 5" in asked[0][0] and asked[0][1] == 2
+
+    listed = (await async_client.get(f"{API}/recordings")).json()
+    assert [(r["id"], r["status"], r["clips"]) for r in listed] == [(bottom, "done", 1)]
+    assert not [k for k in storage.files if k.startswith("recordings/")]
+    item = (await async_client.get(f"{API}/queue")).json()[0]
+    assert (item["title"], item["status"]) == ("Cops then and now", "awaiting_approval")
+    job = await async_db_session.get(RenderJob, item["render_job_id"])
+    assert Path(job.output_file_path).stat().st_size > 100_000
+
+    again = await async_client.post(f"{API}/{channel.id}/recordings", json={"filename": "c.mp4", "size": 9, "compare_to": top})
+    assert again.status_code == 400
