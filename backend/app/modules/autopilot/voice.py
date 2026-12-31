@@ -155,13 +155,13 @@ def _narrate_google(lines: List[str], destination: Path) -> Tuple[List[float], L
 
 def narrate(lines: List[str], voice: str, destination: Path) -> Tuple[List[float], List[Word]]:
     """Write a WAV file. Returns each line's length, including its pause, and the word timings."""
-    import numpy as np
-
     if voice == "puck":
         try:
             return _narrate_google(lines, destination)
         except Exception as exc:
             logger.warning(f"[Voice] Using {VOICES[DEFAULT_VOICE]} instead of Puck: {exc}")
+    import numpy as np
+
     voice = voice if voice in VOICES and voice != "puck" else DEFAULT_VOICE
     speed = 1.05
     while True:
