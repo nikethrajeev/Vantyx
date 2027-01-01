@@ -2,11 +2,13 @@
 
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import skia
+
+from app.modules.autopilot import motion
 
 WIDTH, HEIGHT, FPS = 1080, 1920, 30
 GROUND = 1610
@@ -164,19 +166,17 @@ def glow(c: skia.Canvas, x: float, y: float, r: float, color: int, alpha: float)
 
 
 def limb(c: skia.Canvas, a: Point, b: Point, d: Point, width: float, color: int) -> None:
+    """Two straight bones with a joint at b."""
+    def part(u: Point, v: Point, k: float) -> Point:
+        return u[0] + (v[0] - u[0]) * k, u[1] + (v[1] - u[1]) * k
+
     p = skia.Path()
     p.moveTo(*a)
-    p.quadTo(*b, *d)
+    p.lineTo(*part(a, b, 0.7))
+    p.quadTo(*b, *part(b, d, 0.3))
+    p.lineTo(*d)
     c.drawPath(p, paint(INK, width + 13))
     c.drawPath(p, paint(color, width))
-
-
-def elbow(a: Point, d: Point, length: float, bend: float) -> Point:
-    """Where the arm bends so that it always has its full length."""
-    dx, dy = d[0] - a[0], d[1] - a[1]
-    far = max(1.0, math.hypot(dx, dy))
-    out = math.sqrt(max(0.0, length**2 - min(far, length) ** 2)) * 0.9
-    return (a[0] + d[0]) / 2 - dy / far * out * bend, (a[1] + d[1]) / 2 + dx / far * out * bend
 
 
 # ---------------- Characters ----------------
@@ -186,20 +186,18 @@ def _hands(pose: str, t: float) -> Tuple[Point, Point]:
     s = math.sin
     rest = ((-118, 200 + 4 * s(t * 2)), (118, 200 + 4 * s(t * 2 + 1)))
     return {
-        "talk": ((-118, 195), (150 + 16 * s(t * 5), 55 + 26 * s(t * 6.3))),
-        "point": ((-122, 185), (250 + 7 * s(t * 9), -20 + 5 * s(t * 7))),
+        "talk": ((-118, 195), (150 + 20 * s(t * 3.1) + 9 * s(t * 5.3 + 1), 50 + 30 * s(t * 3.7) + 10 * s(t * 6.1))),
+        "point": ((-122, 185), (262 + 5 * s(t * 5), -30 + 9 * s(t * 4))),
         "cry": ((-52, -100 + 7 * s(t * 11)), (52, -100 + 7 * s(t * 11 + 1))),
-        "angry": ((-150, 70 + 15 * s(t * 15)), (150, 60 + 15 * s(t * 15 + 2))),
-        "shocked": ((-128, -75 + 6 * s(t * 20)), (128, -75 + 6 * s(t * 20))),
+        "angry": ((-150, 74 + 5 * s(t * 5)), (150, 50 + 32 * max(0, s(t * 7)) ** 2)),
+        "shocked": ((-128, -75 + 3 * s(t * 17)), (128, -75 + 3 * s(t * 17 + 1))),
         "phone": ((-118, 195), (112, -118 + 3 * s(t * 3))),
         "hold": ((-60, 105 + 4 * s(t * 2)), (78, 105 + 4 * s(t * 2))),
-        "wave": ((-118, 195), (175 + 32 * s(t * 11), -165)),
+        "wave": ((-118, 195), (178 + 38 * s(t * 8.5), -165 + 8 * abs(s(t * 8.5)))),
         "think": ((-40, 110), (50, -42 + 4 * s(t * 3))),
-        "cheer": ((-205, -215 + 30 * s(t * 11)), (205, -215 + 30 * s(t * 11 + 0.5))),
+        "cheer": ((-232, -205 + 16 * s(t * 7.3)), (232, -205 + 16 * s(t * 7.3 + 0.4))),
         "sad": ((-92, 218), (92, 218)),
         "sit": ((-85, 165), (95, 165)),
-        "walk": ((-90 + 75 * s(t * 8), 165), (90 - 75 * s(t * 8), 165)),
-        "run": ((-90 + 120 * s(t * 13), 85), (90 - 120 * s(t * 13), 85)),
     }.get(pose, rest)
 
 
@@ -446,59 +444,87 @@ def _clothes(c: skia.Canvas, look: Look, y: float, hip: float, shirt: int) -> No
         shape(c, star, accent, 6)
 
 
-def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, arrive: float = 1.0) -> Point:
+def _leg(c: skia.Canvas, hip: Point, foot: motion.Foot, pants: int, shoe: int, length: float) -> None:
+    x, up, angle = foot
+    a = math.radians(angle)
+    # The shoe turns on its toes when the heel lifts, and on its heel when the toes lift
+    px, py = (44.0, 4.0) if angle > 0 else (-34.0, 4.0)
+    ax, ay = -px, -24.0 - py
+    ankle = (x + px + ax * math.cos(a) - ay * math.sin(a), py - up + ax * math.sin(a) + ay * math.cos(a))
+    limb(c, hip, motion.joint(hip, ankle, length * 0.51, length * 0.49, -1), ankle, 62, pants)
+    c.save()
+    c.translate(x + px, py - up)
+    c.rotate(angle)
+    c.translate(-px, -py)
+    shape(c, path([(-40, -32), (30, -36), (66, -10), (62, 6), (-40, 6)]), shoe)
+    c.restore()
+
+
+def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, move: Optional[motion.Motion] = None) -> Point:
     """Draw one character. Returns the middle of the head, for the camera."""
     look, pose = actor.look, actor.pose
-    moving = arrive < 1
-    if moving:
-        pose = "walk"
+    body = (move or motion.plan(pose if pose not in ("walk", "run") else "idle", seed, 12.0)).at(t)
     size = 1.28 * look.size
-    x = actor.x * WIDTH
-    if moving:
-        start = -260 if actor.enters == "left" else WIDTH + 260
-        x = start + (x - start) * arrive
-    faces_left = actor.left if not moving else actor.enters == "right"
+    faces_left = actor.left
+    x = actor.x * WIDTH + body.travel * size * (-1 if faces_left else 1)
+    turn = body.turn
+    if turn and pose not in ("hold", "phone"):
+        pose = "walk"
     breath = math.sin(t * 2.3 + seed) * 4
-    jump = abs(math.sin(t * 8)) * (26 if pose == "cheer" else 9 if pose in ("walk", "run") else 0)
-    shake = math.sin(t * 46) * (4 if pose in ("angry", "shocked") or actor.emotion == "scared" else 0)
-    drop = 205 if pose == "sit" else 16 if pose in ("sad", "cry") else 0
+    shake = math.sin(t * 38) * (1.6 if actor.emotion == "scared" else 0)
+    drop = body.drop + (100 if pose == "sit" else 16 if pose in ("sad", "cry") else 0)
 
-    oval(c, x, GROUND + 8, 165 * size, 26, 0x44000000)
+    far = max(0.45, 1 - body.lift / 190)  # the shadow shrinks in the air
+    oval(c, x, GROUND + 8, 165 * size * far * (1 - 0.14 * turn), 26 * far, 0x44000000)
     c.save()
-    c.translate(x + shake, GROUND - jump)
+    c.translate(x + shake, GROUND - body.lift * size)
     c.scale(-size if faces_left else size, size)
     pants = COLORS["black"] if look.suit else COLORS[look.pants]
+    shoe = 0xFF3A3648 if look.suit else 0xFFF4F4F8
     hip = -235 + drop
-    stride = {"walk": 62 * math.sin(t * 8), "run": 100 * math.sin(t * 13)}.get(pose, 0)
-    for side in (-1, 1):
-        foot = side * 48 + stride * side
-        lift = max(0, math.cos(t * (13 if pose == "run" else 8)) * side) * (36 if stride else 0)
-        if pose == "sit":
-            limb(c, (side * 40, hip), (side * 46 + 95, hip + 8), (side * 46 + 105, -18), 62, pants)
-            foot = side * 46 + 112
-        else:
-            limb(c, (side * 40, hip), ((side * 40 + foot) / 2 + (18 if stride else 0), hip / 2), (foot, -22 - lift), 62, pants)
-        shape(c, path([(foot - 40, -32 - lift), (foot + 30, -36 - lift), (foot + 66, -10 - lift), (foot + 62, 6 - lift), (foot - 40, 6 - lift)]), 0xFF3A3648 if look.suit else 0xFFF4F4F8)
+    feet = ((32.0, 0.0, 0.0), (112.0, 0.0, 0.0)) if pose == "sit" else body.feet
+    if pose == "sit":  # something to sit on
+        for lx in (-78, 66):
+            box(c, lx, hip + 50, 24, -hip - 46, 0xFF6B4028, 4, 7)
+        box(c, -100, hip + 30, 200, 30, 0xFF9A6239, 10, 7)
+    wide = 1 - 0.3 * turn  # seen from the side, a body is narrower
+    for side, foot in zip((-1, 1), feet):
+        _leg(c, (body.shift + side * (40 - 32 * turn), hip), foot, shade(pants, -0.16) if side < 0 and turn > 0.3 else pants, shoe, motion.LEG - 15 * (1 - turn))
+    c.translate(body.shift, hip)
+    c.rotate(body.lean)
+    c.translate(0, -hip)
 
     chest = (0, hip - 175 + breath)
     shirt = COLORS[look.shirt]
     sleeve = shirt
     back, front = _hands(pose, t)
-    shoulder = 84
+    shoulder = 84 - 66 * turn
     b0, f0 = (-shoulder, chest[1] - 42), (shoulder, chest[1] - 42)
+    if body.gesture != 1:  # on the way from hanging arms to the pose
+        rest = _hands("idle", t)
+        back, front = (
+            (a[0] + (b[0] - a[0]) * body.gesture, a[1] + (b[1] - a[1]) * body.gesture) for a, b in zip(rest, (back, front))
+        )
+    if body.arms and pose == "walk":
+        swung = [(h[0] + sx, h[1] - 42) for h, sx in zip(body.arms, (-shoulder, shoulder))]
+        back, front = (
+            (a[0] + (b[0] - a[0]) * turn, a[1] + (b[1] - a[1]) * turn) for a, b in zip((back, front), swung)
+        )
     b1, f1 = (back[0], chest[1] + back[1]), (front[0], chest[1] + front[1])
-    head = (8 if pose != "sad" else 16, chest[1] - 232 + breath * 0.6 + (16 if pose in ("sad", "cry") else 0))
-    tilt = {"sad": 7, "cry": 9, "think": -6}.get(pose, 0) + 1.6 * math.sin(t * 1.7 + seed) + mouth * 2
+    head = (8 + 10 * turn if pose != "sad" else 16, chest[1] - 232 + breath * 0.6 + (16 if pose in ("sad", "cry") else 0))
+    tilt = -0.55 * body.lean - 0.12 * body.hair + {"sad": 7, "cry": 9, "think": -6}.get(pose, 0) + 1.6 * math.sin(t * 1.7 + seed) + mouth * 2
     if look.hair_style == "long":  # behind the shoulders, so the neck stays visible
         c.save()
         c.translate(*head)
         c.rotate(tilt * 0.5)
         c.scale(1.15, 1.1)
-        _hair_back(c, look, 6 * math.sin(t * 2.1))
+        _hair_back(c, look, body.hair)
         c.restore()
-    limb(c, b0, elbow(b0, b1, 250, 1 if back[1] > -60 else -1), b1, 46, shade(sleeve, -0.12))
+    limb(c, b0, motion.joint(b0, b1, 124, 120, (-1 if turn > 0.5 else 1) if back[1] > -60 else -1), b1, 46, shade(sleeve, -0.12))
     oval(c, *b1, 31, 31, SKINS[look.skin], 7)
 
+    c.save()
+    c.scale(wide, 1)
     torso = path([(-96, chest[1] - 92), (-40, chest[1] - 106), (40, chest[1] - 106), (96, chest[1] - 92), (112, chest[1]), (100, hip + 34), (40, hip + 44), (-40, hip + 44), (-100, hip + 34), (-112, chest[1])])
     if look.outfit == "hoodie":  # the hood behind the neck
         shape(c, path([(-92, chest[1] - 70), (-84, chest[1] - 142), (0, chest[1] - 158), (84, chest[1] - 142), (92, chest[1] - 70)]), shade(shirt, -0.22))
@@ -509,7 +535,7 @@ def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, 
     _clothes(c, look, chest[1], hip, shirt)
     c.restore()
     if look.outfit == "dress" and pose != "sit":
-        swing = 8 * math.sin(t * 2.4)
+        swing = body.cloth
         skirt = skia.Path()
         skirt.moveTo(-101, hip - 22)
         skirt.quadTo(-120, hip + 60, -158 + swing, hip + 128)
@@ -521,7 +547,8 @@ def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, 
             c.drawLine(dx, hip + 12, dx * 1.5 + swing, hip + 118, paint(shade(shirt, -0.2), 6))
         box(c, -106, hip - 36, 212, 28, COLORS[look.accent], 10, 6)
 
-    box(c, -27, chest[1] - 138, 54, 50, shade(SKINS[look.skin], -0.14), 12, 7)
+    c.restore()
+    box(c, -27 + 6 * turn, chest[1] - 138, 54, 50, shade(SKINS[look.skin], -0.14), 12, 7)
     c.save()
     c.translate(*head)
     c.rotate(tilt)
@@ -529,9 +556,10 @@ def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, 
     c.scale(1.17, 1.17)
     c.translate(0, -32)
     if look.hair_style != "long":
-        _hair_back(c, look, 6 * math.sin(t * 2.1))
+        _hair_back(c, look, body.hair)
     for side in (-1, 1):
-        oval(c, side * 130, 12, 23, 30, shade(SKINS[look.skin], -0.08), 7)
+        if side < 0 or turn < 0.6:
+            oval(c, side * (130 - 34 * turn), 12, 23, 30, shade(SKINS[look.skin], -0.08), 7)
     skull = path([(-128, -70), (-134, 30), (-96, 112), (0, 142), (96, 112), (134, 30), (128, -70), (70, -146), (-70, -146)])
     shape(c, skull, SKINS[look.skin])
     c.save()
@@ -541,20 +569,23 @@ def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, 
         oval(c, 0, -96, 190, 62, shade(SKINS[look.skin], -0.14))  # the hair's shadow
     c.restore()
     c.drawPath(skull, paint(INK, 7))
+    c.save()
+    c.translate(24 * turn, 0)
     _face(c, look, actor.emotion, t, mouth, seed)
+    c.restore()
     _hair_front(c, look)
     c.restore()
 
     if actor.prop and pose != "phone":
         _prop(c, actor.prop, (b1[0] + f1[0]) / 2 if pose == "hold" else f1[0], f1[1] - (10 if pose == "hold" else 34), t)
-    limb(c, f0, elbow(f0, f1, 250, -1 if front[1] > -60 else 1), f1, 46, sleeve)
+    limb(c, f0, motion.joint(f0, f1, 124, 120, -1 if front[1] > -60 else 1), f1, 46, sleeve)
     if pose == "phone":
         _prop(c, "phone", f1[0] + 6, f1[1] - 24, t)
     oval(c, *f1, 31, 31, SKINS[look.skin], 7)
     if pose == "point":
         limb(c, f1, (f1[0] + 20, f1[1] - 2), (f1[0] + 46, f1[1] - 4), 15, SKINS[look.skin])
     c.restore()
-    return x, GROUND - jump + head[1] * size
+    return x, GROUND - body.lift * size + head[1] * size
 
 
 # ---------------- Places ----------------
@@ -609,7 +640,12 @@ def _tree(c, x, y, size, color, t):
 _gray = [False]  # rain and snow hide the sun
 
 
+_no_sky = [False]  # drawn once behind a street that rolls by
+
+
 def _sky(c, night, t):
+    if _no_sky[0]:
+        return
     if _gray[0] and not night:
         fill(c, 0xFF7F8FA8, 0xFFC3CBD8, 0, 1450)
         for i in range(5):
@@ -753,7 +789,7 @@ def house(c, night, t):
         if night:
             glow(c, x + 70, 1015, 210, 0xFFFFE08A, 0.45)
     _tree(c, 30, 1440, 1.0, shade(0xFF4FA85B, dim), t)
-    _tree(c, 1060, 1450, 1.1, shade(0xFF5DB86A, dim), t)
+    _tree(c, 1060, 1440, 1.0, shade(0xFF4FA85B, dim), t)
 
 
 def forest(c, night, t):
@@ -796,6 +832,59 @@ PLACES = {
 }
 
 
+# Places that can roll by for ever: where one piece starts, and how long it is
+ENDLESS = {"street": (-60, 1230), "forest": (-20, 1130), "house": (30, 1030), "hallway": (0, 1080)}
+
+
+def _rolling(c: skia.Canvas, scene: Scene, t: float, moved: float) -> None:
+    """The place seen by a camera that has moved sideways. The sky is too far away to move."""
+    start, length = ENDLESS[scene.place]
+    outside = scene.place != "hallway"
+    if outside:
+        _sky(c, scene.night, t)
+    _no_sky[0] = outside
+    try:
+        first = -(moved % length)
+        for k in range(-1, 3):
+            shift = first + k * length
+            if start + shift > WIDTH + 120 or start + shift + length < -120:
+                continue
+            c.save()
+            c.translate(shift, 0)
+            c.clipRect(skia.Rect.MakeLTRB(start - 1, -400, start + length + 1, HEIGHT + 500))
+            PLACES[scene.place](c, scene.night, t)
+            c.restore()
+    finally:
+        _no_sky[0] = False
+
+
+def _moves(scene: Scene, length: float) -> Tuple[List[Tuple[Actor, motion.Motion]], float]:
+    """How everyone moves in this scene, and the speed of a camera that walks along."""
+    length = round(length, 3)
+    actors, speed = scene.actors, 0.0
+    if actors and scene.place in ENDLESS and not scene.car and all(a.pose in ("walk", "run") and not a.enters for a in actors):
+        pose = "run" if any(a.pose == "run" for a in actors) else "walk"
+        gait = motion.RUN if pose == "run" else motion.WALK
+        slowest = min(a.look.size for a in actors)
+        speed = gait.step / gait.time * 1.28 * (slowest + 1) / 2  # everybody together, in the same direction
+        left = actors[0].left
+        return [
+            (replace(a, left=left, x=a.x + (0.09 if left else -0.09)), motion.plan(pose, i + 1, length, speed=speed, scale=1.28 * a.look.size))
+            for i, a in enumerate(actors)
+        ], -speed if left else speed
+    plans = []
+    for i, actor in enumerate(actors):
+        distance = 0.0
+        pose = actor.pose
+        if actor.enters or pose in ("walk", "run"):
+            pose = "idle" if pose == "sit" else pose
+            actor = replace(actor, pose=pose, left=actor.enters == "right" if actor.enters else actor.left)
+            start = WIDTH + 260 if actor.left else -260
+            distance = abs(actor.x * WIDTH - start) / (1.28 * actor.look.size)
+        plans.append((actor, motion.plan(pose, i + 1, length, distance=distance)))
+    return plans, 0.0
+
+
 def draw_scene(c: skia.Canvas, scene: Scene, t: float, length: float, mouth: float) -> None:
     ease = 0.5 - 0.5 * math.cos(math.pi * min(1, t / max(0.1, length)))
     zoom, focus = 1.0 + 0.055 * ease, (WIDTH / 2, 1130.0)
@@ -809,12 +898,15 @@ def draw_scene(c: skia.Canvas, scene: Scene, t: float, length: float, mouth: flo
     c.scale(zoom, zoom)
     c.translate(-focus[0], -focus[1])
     _gray[0] = bool(scene.weather)
-    PLACES[scene.place](c, scene.night, t)
+    plans, speed = _moves(scene, length)
+    if speed:
+        _rolling(c, scene, t, speed * t)
+    else:
+        PLACES[scene.place](c, scene.night, t)
     if scene.car:
         car(c, WIDTH / 2, t, smoke=scene.car == "broken")
-    for i, actor in enumerate(scene.actors):
-        arrive = min(1.0, t / min(1.5, length * 0.6)) if actor.enters else 1.0
-        draw_actor(c, actor, t, mouth if actor.talking else 0.0, i + 1, arrive)
+    for i, (actor, move) in enumerate(plans):
+        draw_actor(c, actor, t, mouth if actor.talking else 0.0, i + 1, move)
     if scene.place == "office":
         desk(c)
     c.restore()
