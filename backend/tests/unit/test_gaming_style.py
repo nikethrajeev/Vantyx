@@ -8,7 +8,8 @@ import httpx
 import pytest
 
 from app.core.config import settings
-from app.modules.autopilot import beat, stories, voice
+from app.modules.autopilot import audit, beat, stories, voice
+from app.modules.autopilot.llm import AIError
 from app.modules.production.captions import Label, Word, build_ass
 
 
@@ -100,3 +101,41 @@ def test_a_wrong_order_or_repeated_word_is_dropped():
     assert good.parts == [0, 1, 1, 2, 3] and good.ending == "Insane detail"
     bad = story([0, 2, 1, 3, 3], "Map madness")
     assert bad.parts == [] and bad.ending == ""
+
+
+def test_the_strongest_honest_hook_wins():
+    hooks = [
+        {"line": "Hey guys, today we look at GTA police", "score": 95},
+        {"line": "GTA 6 cops do one thing GTA 5 never could", "score": 82},
+        {"line": "This line is far too long to be a good opening for any short video about a game", "score": 90},
+        {"line": "Wow GTA", "score": 99},
+    ]
+    assert stories.best_hook({"hooks": hooks}, "old") == hooks[1]["line"]
+    assert stories.best_hook({"hooks": [{"line": "GTA 6 has some police cars", "score": 30}]}, "old") == "old"
+    assert stories.best_hook({}, "old") == stories.best_hook({"hooks": ["broken"]}, "old") == "old"
+
+
+async def test_a_finished_video_is_checked_every_second(monkeypatch, tmp_path):
+    import subprocess
+
+    video = tmp_path / "v.mp4"
+    subprocess.run(
+        [settings.get_ffmpeg_executable(), "-y", "-f", "lavfi", "-i", "testsrc2=size=540x960:rate=30:duration=20",
+         "-pix_fmt", "yuv420p", str(video)], capture_output=True, check=True,
+    )
+    answers = [{"faults": []}, {"faults": [{"second": 7, "what": "another channel's watermark"}]}, AIError("busy")]
+    seen = []
+
+    async def ask(prompt, images=(), **kwargs):
+        seen.append(images)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(audit, "ask_json", ask)
+    await audit.check(video)
+    assert len(seen[0]) == 2 and all(jpeg[:3] == b"\xff\xd8\xff" and len(jpeg) > 5000 for _, jpeg in seen[0])
+    with pytest.raises(audit.AuditError, match="watermark at 7s"):
+        await audit.check(video)
+    await audit.check(video)  # a busy AI never blocks a video

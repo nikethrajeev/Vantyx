@@ -22,6 +22,7 @@ class Gameplay:
     path: Path
     duration: float
     credit: str
+    label: str = ""  # the game it shows, such as "GTA 5"
 
 
 def _moments(library: List[Gameplay], seconds: List[float]) -> List[List[StockVideo]]:

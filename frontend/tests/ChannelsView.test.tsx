@@ -106,9 +106,10 @@ describe('ChannelsView', () => {
     fireEvent.click(screen.getByLabelText('Keep it as gameplay for all new videos'));
     fireEvent.change(screen.getByLabelText('Your video'), { target: { files: [new File(['a'], 'ramp.mp4')] } });
     fireEvent.change(screen.getByLabelText('Credit for the description'), { target: { value: 'By Dope' } });
+    fireEvent.change(screen.getByLabelText('Which game is it?'), { target: { value: 'GTA 5' } });
     fireEvent.click(await screen.findByText('Add to the library'));
     expect(await screen.findByText(/use it as their background/)).toBeInTheDocument();
-    expect(sent[0][2]).toMatchObject({ library: true, credit: 'By Dope' });
+    expect(sent[0][2]).toMatchObject({ library: true, credit: 'By Dope', label: 'GTA 5' });
     window.confirm = () => true;
     const row = (await screen.findByText('Used in new videos')).closest('li')!;
     fireEvent.click(row.querySelector('button')!);

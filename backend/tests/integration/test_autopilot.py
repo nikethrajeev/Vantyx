@@ -19,7 +19,8 @@ from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
 from app.db.session import get_async_engine
-from app.modules.autopilot import clips, footage, insights, llm, service, sources, stories
+from app.modules.autopilot import clips, compare, footage, insights, llm, service, sources, stories
+from app.modules.autopilot.gameplay import Gameplay
 from app.modules.autopilot.clips import Moment, parse_moments
 from app.modules.autopilot.llm import AIError
 from app.modules.autopilot.service import Autopilot
@@ -619,3 +620,35 @@ async def test_a_topic_channel_needs_a_topic(async_db_session, fake_stories):
     await add_channel(async_db_session, story_types=["topic"], topic="GTA", slots=["12:00"])
     assert (await Autopilot.run(async_db_session)).videos_made >= 1
     assert set(fake_stories) == {"topic"}
+
+
+async def test_two_games_in_the_library_are_compared_every_second_video(async_db_session, fake_stories, monkeypatch, tmp_path):
+    db = async_db_session
+    library = [Gameplay(tmp_path / "6", 60, "By Dope", "GTA 6"), Gameplay(tmp_path / "5", 60, "By Dope", "GTA 5")]
+    compared = []
+
+    async def fetch(db, channel_id, folder):
+        return library
+
+    async def write(paths, durations, names, about, notes):
+        compared.append(names)
+        return compare.Comparison(f"Cops {len(compared)}", "H", "Who wins?", "E", ["a"], [[0, 0]])
+
+    async def film(plan, paths, durations, names, voice, destination):
+        make_video(destination, "720x1280", 20)
+        return 20.0
+
+    async def notes(db, channel):
+        return ""
+
+    monkeypatch.setattr(service.recordings, "fetch_library", fetch)
+    monkeypatch.setattr(service.insights, "owner_notes", notes)
+    monkeypatch.setattr(compare, "write_comparison", write)
+    monkeypatch.setattr(compare, "make_comparison_video", film)
+    monkeypatch.setattr(settings, "AUTOPILOT_MAX_VIDEOS_PER_RUN", 4)
+    await add_channel(db, story_types=["topic"], topic="GTA", hashtags="#gta6")
+    run = await Autopilot.run(db)
+    assert (run.videos_made, run.problems) == (4, [])
+    assert compared == [["GTA 5", "GTA 6"]] * 2 and fake_stories == ["topic"] * 2
+    texts = [s.description for s, _ in await ChannelService.queue(db) if s.title.startswith("Cops")]
+    assert texts == ["Who wins?\n\nBy Dope\n\n#gta6 #Shorts"] * 2

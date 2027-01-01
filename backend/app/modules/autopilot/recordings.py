@@ -23,7 +23,7 @@ from app.core.logging import logger
 from app.db.models.channel import Channel
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
-from app.modules.autopilot import clips, compare, insights
+from app.modules.autopilot import audit, clips, compare, insights
 from app.modules.autopilot.gameplay import Gameplay
 from app.modules.channels.service import ChannelService
 from app.modules.storage.persistent_storage import PersistentStorageService
@@ -136,13 +136,15 @@ async def fetch_library(db: AsyncSession, channel_id: int, folder: Path) -> List
         s for s in await recent(db, 500)
         if s.raw_metadata["status"] == LIBRARY and s.raw_metadata["channel_id"] == channel_id
     ]
-    chosen = random.sample(items, min(PER_RUN, len(items)))
+    random.shuffle(items)
+    # Different games first, so they can be compared
+    chosen = sorted(items, key=lambda s: [i.raw_metadata["label"] for i in items[: items.index(s)]].count(s.raw_metadata["label"]))[:PER_RUN]
     client = _storage() if chosen else None
     await db.commit()
     found = []
     for source in chosen:
         path = folder / f"{source.video_id}.mp4"
-        found.append(Gameplay(path, await _fetch(client, source, path), source.raw_metadata["credit"]))
+        found.append(Gameplay(path, await _fetch(client, source, path), source.raw_metadata["credit"], source.raw_metadata["label"]))
     return found
 
 
@@ -249,6 +251,7 @@ async def _make_comparison(
     )
     db.add(clip)
     await db.flush()
+    await audit.check(target)
     job = await Autopilot._save_video(db, clip, target)
     await ChannelService.schedule_render(db, job, [channel.id])
     return 1

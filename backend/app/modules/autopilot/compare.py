@@ -10,7 +10,7 @@ from typing import Any, Dict, List
 from app.modules.autopilot import clips, stories, voice
 from app.modules.autopilot.beat import STYLES, make_beat
 from app.modules.autopilot.llm import AIError, ask_json
-from app.modules.production.captions import CYAN, HOOK_SECONDS, Label, Word, build_ass
+from app.modules.production.captions import CYAN, GOLD, HOOK_SECONDS, Label, Word, build_ass
 
 DIVIDER = 8
 HALF = (stories.HEIGHT - DIVIDER) // 2
@@ -40,6 +40,8 @@ def parse_comparison(data: Dict[str, Any], durations: List[float]) -> Comparison
         title = str(data["title"]).strip()
     except (KeyError, TypeError, ValueError) as exc:
         raise AIError("The AI's comparison was incomplete.") from exc
+    if lines:
+        lines[0] = stories.best_hook(data, lines[0])
     words = sum(len(line.split()) for line in lines)
     if not title or not 4 <= len(lines) <= 14 or not 50 <= words <= 160:
         raise AIError(f"The AI's comparison had the wrong length ({len(lines)} scenes, {words} words).")
@@ -63,19 +65,20 @@ async def write_comparison(
             "seconds). They will play above each other in a vertical short that compares them. "
             + (f"The owner says: {about}. " if about else "")
             + "Write the spoken commentary, 60 to 120 words in 6 to 12 short, punchy sentences, like an excited friend. "
-            "The first sentence is under 12 words and promises a clear difference; the last one gives the verdict. "
+            "Show exactly 3 strong, clean moments where both do the same kind of thing, the best one last, and give each "
+            "moment 2 to 4 sentences. The first sentence promises a clear difference. " + stories.HOOK_RULES + " "
             "Say only what the videos really show. For every sentence choose the moment of each video, in seconds from "
             "its start, that shows it best, with both showing the same kind of thing. Use different moments. Nothing "
             "violent beyond a normal game, and suitable for everyone.\n" + notes
-            + '\nAnswer with JSON: {"title": under 45 characters, "hook": 2 to 5 words shown on screen, "description": '
+            + '\nAnswer with JSON: {"title": under 40 characters, "hook": 2 to 5 words shown on screen, "description": '
             '1 or 2 short sentences without hashtags or links, "ending": 2 or 3 big words not used in the title, '
-            '"scenes": [{"line": sentence, "top_start": number, "bottom_start": number}]}',
+            '"scenes": [{"line": sentence, "top_start": number, "bottom_start": number}], "hooks": [{"line": sentence, "score": number}]}',
             videos=previews, temperature=0.6,
         ), durations)
 
 
 def _split(folder: Path, paths: List[Path], durations: List[float], starts: List[List[float]], lengths: List[float]) -> None:
-    half = f"scale={stories.WIDTH}:{HALF}:force_original_aspect_ratio=increase,crop={stories.WIDTH}:{HALF},fps=30,setsar=1"
+    half = f"scale={stories.WIDTH}:{HALF}:force_original_aspect_ratio=increase,crop={stories.WIDTH}:{HALF},fps=60,setsar=1"
     for i, (begin, seconds) in enumerate(zip(starts, lengths)):
         inputs = []
         for path, start, duration in zip(paths, begin, durations):
@@ -101,7 +104,7 @@ async def make_comparison_video(
         await asyncio.to_thread(
             make_beat, random.choice(list(STYLES)), total, [min(HOOK_SECONDS, spoken / 2), spoken], folder / "beat.wav"
         )
-        labels = [Label(0, total, names[0], 0.06, CYAN), Label(0, spoken, names[1], 0.52, CYAN)]
+        labels = [Label(0, total, names[0], 0.06, GOLD), Label(0, spoken, names[1], 0.52, CYAN)]
         ending = Word(spoken, total, plan.ending) if plan.ending else None
         captions = build_ass(words, plan.hook or None, stories.WIDTH, stories.HEIGHT, True, labels, ending) or ""
         (folder / "captions.ass").write_text(captions, encoding="utf-8")

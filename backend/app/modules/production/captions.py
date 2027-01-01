@@ -20,7 +20,7 @@ MAX_GAP_SECONDS = 0.8
 HOOK_SECONDS = 3.0
 HIGHLIGHT = r"{\c&H00D7FF&}"  # yellow, in ASS blue-green-red order
 WHITE = r"{\c&HFFFFFF&}"
-CYAN, MAGENTA = "&H00FFE500", "&H009314FF"  # the gaming look, also blue-green-red
+CYAN, MAGENTA, GOLD = "&H00FFE500", "&H009314FF", "&H0000C8FF"  # the gaming look, also blue-green-red
 POP = r"{\fscx82\fscy82\t(0,70,\fscx108\fscy108)\t(70,130,\fscx100\fscy100)}"
 
 
@@ -126,8 +126,8 @@ def build_ass(
     events = []
     for label in labels:
         place = rf"{{\an8\pos({width // 2},{round(height * label.top)})\3c{label.color[:2]}{label.color[4:]}&}}"
-        if label.color == CYAN:
-            place += r"{\c&H000000&}"  # white is hard to read on it
+        if label.color in (CYAN, GOLD):
+            place += r"{\c&H000000&}"  # white is hard to read on them
         events.append(
             f"Dialogue: 2,{_timestamp(label.start)},{_timestamp(label.end)},Label,,0,0,0,,{place}{_escape(label.text).upper()}"
         )

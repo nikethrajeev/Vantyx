@@ -89,9 +89,9 @@ def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Mate
             "the opening line, then 1, 2 or 3. Never say 'number one' or 'fact one' aloud; the video shows a counter. "
             "The opening line is under 12 words and names the topic and a surprising claim or question that the third "
             "surprise pays off. Write short, punchy sentences like an excited friend, never like an encyclopedia. The "
-            "title is under 45 characters, concrete, and makes a clear promise. Never use 'discover', 'you never knew', "
+            "title is under 40 characters, concrete, and makes a clear promise. Never use 'discover', 'you never knew', "
             "'unexpected' or 'the story of'. Also give \"ending\": 2 or 3 big words for the last picture that do not "
-            "repeat any word of the title."
+            "repeat any word of the title. " + HOOK_RULES
         )
     if notes:
         rules.append(notes)
@@ -107,6 +107,29 @@ def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Mate
         + ("Use 6 to 12 scenes, 60 to 130 words in total." if material else "Use 9 to 13 scenes, 110 to 140 words in total.")
     )
     return "\n".join(r for r in rules if r)
+
+
+HOOK_RULES = (
+    'Also give "hooks": 5 different opening lines, each with a "score" from 0 to 100. A high score needs all of this: '
+    "under 12 words, names the topic, makes one concrete claim or promise, leaves a question open, and has no greeting "
+    "or introduction. Be strict; most lines deserve less than 70. End the script with a short question that people "
+    "will want to argue about in the comments."
+)
+
+
+def best_hook(data: Dict[str, Any], current: str) -> str:
+    """The strongest opening line that also passes simple checks a score can miss."""
+    def points(hook: Dict[str, Any]) -> float:
+        line = str(hook["line"]).strip()
+        words = line.split()
+        weak = bool(re.match(r"(hi|hey|hello|welcome|today|in this video|did you know)\b", line, re.IGNORECASE))
+        return float(hook.get("score") or 0) - 15 * max(0, len(words) - 12) - 30 * weak - 100 * (len(words) < 4)
+
+    try:
+        best = max(data.get("hooks") or [], key=points, default=None)
+        return str(best["line"]).strip() if best and points(best) >= 50 else current
+    except (KeyError, TypeError, ValueError):
+        return current
 
 
 def _clean_description(text: Any) -> str:
@@ -130,6 +153,8 @@ def parse_story(kind: str, data: Dict[str, Any], material: List[sources.Material
         item = int(data.get("item") or 0)
     except (KeyError, TypeError, ValueError) as exc:
         raise AIError("The AI's story was incomplete.") from exc
+    if scenes:
+        scenes[0] = (best_hook(data, scenes[0][0]), scenes[0][1])
     words = sum(len(line.split()) for line, _ in scenes)
     if not title or not 4 <= len(scenes) <= 16 or not 45 <= words <= 175:
         raise AIError(f"The AI's story had the wrong length ({len(scenes)} scenes, {words} words).")

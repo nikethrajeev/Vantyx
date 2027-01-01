@@ -17,6 +17,7 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
   const [second, setSecond] = useState<File | null>(null);
   const [mode, setMode] = useState<'clips' | 'compare' | 'library'>('clips');
   const [credit, setCredit] = useState('');
+  const [game, setGame] = useState('');
   const comparing = mode === 'compare';
   const [labels, setLabels] = useState<[string, string]>(['GTA 5', 'GTA 6']);
   const [note, setNote] = useState('');
@@ -38,7 +39,7 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
     setProgress(0);
     try {
       if (comparing && second) await uploadComparison(channelId, [file, second], labels, note, setProgress);
-      else await uploadRecording(channelId, file, note, setProgress, { library: mode === 'library', credit });
+      else await uploadRecording(channelId, file, note, setProgress, { library: mode === 'library', credit, label: game });
       setMessage({
         error: false,
         text:
@@ -117,6 +118,17 @@ export const Recordings: React.FC<{ channelId: number; onDone: () => void }> = (
               ))}
             </div>
           </>
+        )}
+        {mode === 'library' && (
+          <input
+            aria-label="Which game is it?"
+            placeholder="Which game is it? Example: GTA 5. Two games are compared automatically."
+            maxLength={24}
+            value={game}
+            disabled={progress !== null}
+            onChange={(e) => setGame(e.target.value)}
+            className="w-full rounded border border-vantyx-border bg-vantyx-surface px-3 py-2"
+          />
         )}
         {mode === 'library' ? (
           <textarea

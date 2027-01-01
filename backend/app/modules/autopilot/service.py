@@ -1,6 +1,7 @@
 """Keeps every automatic channel's upcoming posting times filled with new videos."""
 
 import asyncio
+import random
 import shutil
 import subprocess
 import tempfile
@@ -21,7 +22,7 @@ from app.db.models.production import RenderJob
 from app.db.models.rights import RightsRecord
 from app.db.models.selection import CandidateClip
 from app.db.models.source import VideoSource
-from app.modules.autopilot import clips, insights, recordings, stories
+from app.modules.autopilot import audit, clips, compare, insights, recordings, stories
 from app.modules.autopilot.gameplay import Gameplay
 from app.modules.autopilot.llm import AIError
 from app.modules.autopilot.recordings import OWN
@@ -192,6 +193,11 @@ class Autopilot:
             cls._studied[channel.id] = await insights.study(db, channel, kinds)
         learned = cls._studied[channel.id]
         kinds = learned.kind_order(kinds)
+        if channel.id not in cls._libraries:
+            cls._libraries[channel.id] = await recordings.fetch_library(db, channel.id, cls._folder)
+        library = cls._libraries[channel.id]
+        if made_here % 2 == 0 and len({game.label for game in library if game.label}) > 1:
+            return await cls._add_comparison(db, channel, library)
         story = None
         for offset in range(len(kinds)):  # rotate, and move on when a kind has nothing suitable today
             kind = kinds[(made_here + offset) % len(kinds)]
@@ -204,17 +210,47 @@ class Autopilot:
         name = f"story_{uuid.uuid4().hex[:12]}"
         path = Path(settings.EXPORT_DIR).resolve() / f"{name}.mp4"
         path.parent.mkdir(parents=True, exist_ok=True)
-        if channel.id not in cls._libraries:
-            cls._libraries[channel.id] = await recordings.fetch_library(db, channel.id, cls._folder)
-        length = await stories.make_story_video(story, channel.voice or "", path, cls._libraries[channel.id])
+        length = await stories.make_story_video(story, channel.voice or "", path, library)
+        if story.kind == "topic":
+            await audit.check(path)
         source = await cls._add_source(
             db, name, story.title, story.description, STORY, "https://pixabay.com", length,
             {"channel_id": channel.id, "topic": story.topic, "kind": story.kind, "hashtags": story.hashtags},
             attribution=story.credit or None, license_note="Original AI-written script and voice; Pixabay Content License footage.",
         )
+        return await cls._queue_whole(db, channel, source, story.title, length, path)
+
+    @classmethod
+    async def _add_comparison(cls, db: AsyncSession, channel: Channel, library: List[Gameplay]) -> int:
+        """Two games from the library above each other, with new commentary."""
+        games: Dict[str, Gameplay] = {}
+        for game in random.sample(library, len(library)):
+            if game.label:
+                games.setdefault(game.label, game)
+        pair = [games[label] for label in sorted(random.sample(list(games), 2))]  # the older game on top
+        notes = await insights.owner_notes(db, channel)
+        paths, durations, names = [g.path for g in pair], [g.duration for g in pair], [g.label for g in pair]
+        plan = await compare.write_comparison(paths, durations, names, "", notes)
+        name = f"story_{uuid.uuid4().hex[:12]}"
+        path = Path(settings.EXPORT_DIR).resolve() / f"{name}.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        length = await compare.make_comparison_video(plan, paths, durations, names, channel.voice or "", path)
+        await audit.check(path)
+        credits = list(dict.fromkeys(g.credit for g in pair if g.credit))
+        source = await cls._add_source(
+            db, name, plan.title, "\n\n".join([plan.description or plan.lines[0], *credits]), STORY, "own-library", length,
+            {"channel_id": channel.id, "topic": plan.title, "kind": "comparison", "hashtags": []},
+            attribution=" / ".join(credits) or None, license_note="Gameplay from the owner's library; original script, voice and music.",
+        )
+        return await cls._queue_whole(db, channel, source, plan.title, length, path)
+
+    @classmethod
+    async def _queue_whole(
+        cls, db: AsyncSession, channel: Channel, source: VideoSource, title: str, length: float, path: Path
+    ) -> int:
         clip = CandidateClip(
             source_id=source.id, start_time=0, end_time=length, duration_seconds=length,
-            title_suggestion=story.title, overall_score=80, status="produced",
+            title_suggestion=title, overall_score=80, status="produced",
         )
         db.add(clip)
         await db.flush()
