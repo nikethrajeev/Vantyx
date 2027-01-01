@@ -61,6 +61,11 @@ def _runs(text: str) -> set:
     return {tuple(words[i : i + 4]) for i in range(len(words) - 3)}
 
 
+def _words(title: str) -> set:
+    """The words that make a title recognisable."""
+    return {w for w in "".join(c if c.isalnum() else " " for c in title.lower()).split() if len(w) > 3}
+
+
 def _prompt(topic: str, avoid: List[str], notes: str) -> str:
     cast = "\n".join(f"- {name}: {role}" for name, (role, _) in CAST.items())
     return "\n".join(filter(None, [
@@ -161,7 +166,10 @@ async def write(topic: str, avoid: List[str], notes: str) -> Story:
     problem = AIError("No story.")
     for _ in range(3):
         try:
-            return parse(await ask_json(_prompt(topic, avoid, notes), temperature=1.0))
+            story = parse(await ask_json(_prompt(topic, avoid, notes), temperature=1.0))
+            if any(len(_words(story.title) & _words(old)) >= 2 for old in avoid[:60]):
+                raise AIError(f"The title '{story.title}' is too close to an older one.")
+            return story
         except AIError as exc:
             problem = exc
     raise problem

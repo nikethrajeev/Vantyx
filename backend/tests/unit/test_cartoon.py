@@ -54,14 +54,14 @@ def test_unusable_stories_are_refused():
 
 
 async def test_the_writer_gets_another_chance(monkeypatch):
-    answers = [{"scenes": []}, answer([scene()] * 9)]
+    answers = [{"scenes": []}, answer([scene()] * 9, title="One Dollar Evicted Me"), answer([scene()] * 9)]
 
     async def ask(prompt, **kwargs):
         assert "Already used" in prompt and "Mr. Grump" in prompt
         return answers.pop(0)
 
     monkeypatch.setattr(cartoon, "ask_json", ask)
-    assert (await stories.write_story("animated", "", ["old"])).title == "T"
+    assert (await stories.write_story("animated", "", ["old", "Evicted Over One Dollar"])).title == "T"
 
 
 def test_everything_in_the_cast_can_be_drawn():
