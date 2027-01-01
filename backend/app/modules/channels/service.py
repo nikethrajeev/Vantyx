@@ -343,11 +343,12 @@ class ChannelService:
 
     @staticmethod
     async def forget_removed(db: AsyncSession, channel: Channel) -> int:
-        """Free the posting times of videos the owner deleted or hid on YouTube. Returns how many."""
+        """Drop videos the owner deleted or hid on YouTube, which frees their posting times. Returns how many."""
         rows = list((await db.execute(select(PublishSchedule).where(
-            PublishSchedule.channel_id == channel.id, PublishSchedule.status == UPLOADED,
+            PublishSchedule.channel_id == channel.id, PublishSchedule.status.in_((UPLOADED, "published")),
             PublishSchedule.is_mock.is_(False), PublishSchedule.youtube_video_id.is_not(None),
-        ))).scalars())
+            PublishSchedule.privacy_status == "public",
+        ).order_by(PublishSchedule.scheduled_time.desc()).limit(50))).scalars())
         account = await db.get(YouTubeAccount, channel.youtube_account_id) if channel.youtube_account_id else None
         if not rows or not account or account.channel_id != channel.external_id:
             return 0
@@ -358,7 +359,7 @@ class ChannelService:
         gone = [schedule_id for schedule_id, video_id in planned.items() if video_id not in there]
         if gone:
             await db.execute(update(PublishSchedule).where(
-                PublishSchedule.id.in_(gone), PublishSchedule.status == UPLOADED
+                PublishSchedule.id.in_(gone), PublishSchedule.status.in_((UPLOADED, "published"))
             ).values(status="cancelled"))
             await db.commit()
             logger.info(f"[Channels] {channel.name}: {len(gone)} videos were removed on YouTube, so their times are free")

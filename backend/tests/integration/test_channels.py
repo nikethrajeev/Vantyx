@@ -425,7 +425,7 @@ async def test_times_of_videos_removed_on_youtube_are_free_again(async_client, a
     answers = [httpx.Response(200, json={"items": [{"id": k, "status": v} for k, v in status.items()]}), httpx.Response(500)]
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert open_connections() == 0 and request.url.params["id"] == "kept,hidden,deleted"
+        assert open_connections() == 0 and request.url.params["id"] == "deleted,hidden,kept"
         return answers[0]
 
     real = httpx.AsyncClient
@@ -446,7 +446,7 @@ async def test_times_of_videos_removed_on_youtube_are_free_again(async_client, a
         db.add(PublishSchedule(
             candidate_id=video.candidate_id, render_job_id=video.id, channel_id=row.id, platform="youtube", title="T",
             scheduled_time=datetime.now(timezone.utc) + timedelta(days=day), slot_name="09:00", timezone="Asia/Kolkata",
-            target_channel="x", privacy_status="public", status="uploaded", is_mock=False, youtube_video_id=name,
+            target_channel="x", privacy_status="public", status="published" if name == "hidden" else "uploaded", is_mock=False, youtube_video_id=name,
         ))
         await db.commit()
 
@@ -457,7 +457,7 @@ async def test_times_of_videos_removed_on_youtube_are_free_again(async_client, a
     answers.reverse()
     with pytest.raises(PublishError):  # no answer is not the same as no videos
         await ChannelService.forget_removed(db, row)
-    assert set((await states()).values()) == {"uploaded"}
+    assert set((await states()).values()) == {"uploaded", "published"}
     answers.reverse()
     await db.refresh(row)
     assert await ChannelService.forget_removed(db, row) == 2
