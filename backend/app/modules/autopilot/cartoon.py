@@ -1,6 +1,7 @@
 """Writes animated stories for a fixed cast, and directs them scene by scene."""
 
 import asyncio
+import random
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
@@ -23,7 +24,30 @@ CAST: Dict[str, tuple] = {
     "Kid": ("a child of about eight", Look("tan", "brown", "short", "yellow", "blue", size=0.72)),
 }
 PROPS = ("phone", "letter", "box", "money", "key", "flowers", "book")
-EXAMPLE = (
+# Every story starts from a random mix of these, because the AI alone keeps returning to the same plot
+PEOPLE = (
+    "a stepmother and her stepdaughter", "two brothers who stopped talking", "a landlord and a poor tenant",
+    "a bride and her best friend", "a grandfather and his grandchild", "a strict teacher and a quiet pupil",
+    "a new neighbour nobody trusts", "a father who always works late", "a rich woman and her cleaner",
+    "a little sister and her big brother", "two friends who found money", "a judge and a young thief",
+    "a husband with a secret", "a mother who never eats with the family", "a boy who is bullied every day",
+    "an old woman who sits outside every night", "a son who sells the family house", "twins who swapped places",
+    "a man who gets letters meant for someone else", "a girl who hears footsteps upstairs", "a waitress and a rude guest",
+    "a millionaire who pretends to be poor", "a fake friend and a birthday surprise", "a night guard and an empty house",
+)
+THINGS = (
+    "an old key", "a letter that was never opened", "a box under the bed", "a missed phone call", "a bunch of flowers",
+    "a photo book with one page torn out", "an envelope of money", "a promise made years ago", "a locked door",
+    "a strange rule in the house", "a lie told to protect someone", "a birthday everyone forgot",
+)
+TWISTS = (
+    "the person who seemed cruel was secretly protecting someone", "the victim had planned everything from the start",
+    "the worthless thing is the only valuable one", "the narrator misunderstood from the very first line",
+    "a small kindness comes back at the worst moment", "the cheat is caught by their own trick",
+    "the two strangers are family", "the one who laughed needs help from the one they laughed at",
+    "the secret was a gift all along", "the scary thing was trying to warn them",
+)
+USED_UP = (
     "My boss fired me for being ten minutes late. / He never asked me why. / That morning, I saw an old man stuck in the "
     "rain with a broken car. / So I stopped, and I fixed it. / He asked for my name, smiled, and left. / That night, my "
     "phone rang. / Come back to the office. Now. / I walked in, and my boss was shaking. / The old man was standing right "
@@ -32,15 +56,21 @@ EXAMPLE = (
 )
 
 
+def _runs(text: str) -> set:
+    words = "".join(c for c in text.lower() if c.isalpha() or c == " ").split()
+    return {tuple(words[i : i + 4]) for i in range(len(words) - 3)}
+
+
 def _prompt(topic: str, avoid: List[str], notes: str) -> str:
     cast = "\n".join(f"- {name}: {role}" for name, (role, _) in CAST.items())
     return "\n".join(filter(None, [
         "Write and direct an original animated short story of 30 to 45 seconds for everyone. One narrator reads it aloud.",
         f"The channel is about: {topic}." if topic else "",
-        "This story was loved by the owner. Match its quality and rhythm, but never its plot:\n" + EXAMPLE,
-        "What makes it work: an unfair start, a mystery in the middle, every line moves the story, short plain sentences, "
-        "and a last line that turns something from the beginning around. Everything must make sense when watched once.",
-        'First invent 5 very different plots in "ideas", each with a "score" from 0 to 100 for surprise, clear logic and a '
+        f"Build it from these three parts: {random.choice(PEOPLE)}; {random.choice(THINGS)}; and this twist: "
+        f"{random.choice(TWISTS)}. Nobody gets fired, arrives late to work or turns out to own the company.",
+        "What a loved story on this channel has: a problem in the first line, a mystery in the middle, every line moves the story, short plain sentences, "
+        "and a last line that changes the meaning of the first one. The viewer must be able to say why it ended so. Everything must make sense when watched once.",
+        'First invent 5 very different plots from those parts in "ideas", each with a "score" from 0 to 100 for surprise, clear logic and a '
         "satisfying last line. Then write only the best one.",
         "Use 10 to 13 scenes and 75 to 110 words in total. Each scene is one spoken line of 3 to 14 words. Invent "
         "everything. No real people or brands, no gore, hate or sexual content. Never name the characters aloud; say 'my "
@@ -110,6 +140,8 @@ def parse(data: Dict[str, Any]) -> Story:
             scenes.append(_scene(item, scenes[-1].place if scenes else "living room"))
     except (KeyError, TypeError, AttributeError) as exc:
         raise AIError("The AI's animated story was incomplete.") from exc
+    if len(_runs(" ".join(lines)) & _runs(USED_UP)) > 2:
+        raise AIError("The AI repeated an old story.")
     if lines:
         lines[0] = best_hook(data, lines[0])
     words = sum(len(line.split()) for line in lines)

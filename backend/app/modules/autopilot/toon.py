@@ -459,7 +459,7 @@ def _window(c, x, y, w, h, night, t, city=False):
 
 
 def _room(c, wall, floor, night):
-    fill(c, shade(wall, -0.45 if night else 0.12), shade(wall, -0.3 if night else -0.02), 0, 1420)
+    fill(c, shade(wall, -0.36 if night else 0.12), shade(wall, -0.16 if night else -0.02), 0, 1420)
     fill(c, shade(floor, -0.4 if night else 0), shade(floor, -0.6 if night else -0.22), 1420, HEIGHT + 400)
     box(c, -400, 1396, WIDTH + 800, 30, shade(wall, -0.55 if night else -0.28))
 

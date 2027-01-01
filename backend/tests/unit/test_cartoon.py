@@ -95,3 +95,11 @@ async def test_a_short_cartoon_is_finished(monkeypatch, tmp_path):
     report = QualityControlService.inspect_media_file(str(tmp_path / "toon.mp4"))
     assert report.is_valid, report.rejection_reasons
     assert report.duration_seconds == pytest.approx(length, abs=0.1) and length == pytest.approx(15.2, abs=0.05)
+
+
+def test_every_story_starts_somewhere_else_and_the_old_plot_is_refused():
+    prompts = {cartoon._prompt("", [], "") for _ in range(20)}
+    assert len(prompts) > 15 and not any("ten minutes" in p for p in prompts)
+    lines = [line.strip() for line in cartoon.USED_UP.split("/")]
+    with pytest.raises(AIError, match="repeated"):
+        cartoon.parse(answer([scene(line) for line in lines]))
