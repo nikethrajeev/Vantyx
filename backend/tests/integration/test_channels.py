@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from app.core import auth
 from app.core.config import settings
@@ -417,6 +417,51 @@ async def test_descriptions_can_be_corrected_on_youtube(async_client, async_db_s
     other = YouTubeAccount(channel_id="another", channel_title="y", access_token="x")
     with pytest.raises(ValueError, match="choose @mine"):
         await ChannelService.attach_youtube(db, row, other)
+
+
+async def test_times_of_videos_removed_on_youtube_are_free_again(async_client, async_db_session, video, monkeypatch):
+    db = async_db_session
+    status = {"kept": {"privacyStatus": "private", "publishAt": "2030-01-01T00:00:00Z"}, "hidden": {"privacyStatus": "private"}}
+    answers = [httpx.Response(200, json={"items": [{"id": k, "status": v} for k, v in status.items()]}), httpx.Response(500)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert open_connections() == 0 and request.url.params["id"] == "kept,hidden,deleted"
+        return answers[0]
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        publishers.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    channel = await make_channel(async_client)
+    account = YouTubeAccount(
+        channel_id=uuid.uuid4().hex, channel_title="x", access_token=encrypt_token("t"), refresh_token=encrypt_token("r"),
+        token_expiry=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    db.add(account)
+    await db.flush()
+    row = await db.get(Channel, channel["id"])
+    row.youtube_account_id, row.external_id = account.id, account.channel_id
+    await db.commit()
+    for day, name in enumerate(("kept", "hidden", "deleted"), 1):
+        db.add(PublishSchedule(
+            candidate_id=video.candidate_id, render_job_id=video.id, channel_id=row.id, platform="youtube", title="T",
+            scheduled_time=datetime.now(timezone.utc) + timedelta(days=day), slot_name="09:00", timezone="Asia/Kolkata",
+            target_channel="x", privacy_status="public", status="uploaded", is_mock=False, youtube_video_id=name,
+        ))
+        await db.commit()
+
+    async def states():
+        rows = await db.execute(select(PublishSchedule.youtube_video_id, PublishSchedule.status))
+        return dict(rows.all())
+
+    answers.reverse()
+    with pytest.raises(PublishError):  # no answer is not the same as no videos
+        await ChannelService.forget_removed(db, row)
+    assert set((await states()).values()) == {"uploaded"}
+    answers.reverse()
+    await db.refresh(row)
+    assert await ChannelService.forget_removed(db, row) == 2
+    assert await states() == {"kept": "uploaded", "hidden": "cancelled", "deleted": "cancelled"}
 
 
 # ---------------- Sign-in ----------------

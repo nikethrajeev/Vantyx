@@ -106,6 +106,20 @@ async def edit_youtube_description(access_token: str, video_id: str, description
             raise PublishError(f"YouTube refused the change: {saved.text[:200]}")
 
 
+async def planned_youtube_videos(access_token: str, video_ids: list[str]) -> set[str]:
+    """Which of these videos still exist and will become public, or already are."""
+    async with httpx.AsyncClient(timeout=20.0, headers={"Authorization": f"Bearer {access_token}"}) as client:
+        response = await client.get(
+            "https://www.googleapis.com/youtube/v3/videos", params={"part": "status", "id": ",".join(video_ids[:50])}
+        )
+    if response.status_code != 200:
+        raise PublishError(f"YouTube did not show the videos: HTTP {response.status_code}")
+    return {
+        item["id"] for item in response.json().get("items", [])
+        if item["status"].get("publishAt") or item["status"].get("privacyStatus") != "private"
+    }
+
+
 # ---------------- Instagram (API with Instagram Login) ----------------
 
 class InstagramClient:

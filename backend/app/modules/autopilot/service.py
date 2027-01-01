@@ -59,6 +59,17 @@ def missing_setup(channel: Channel) -> List[str]:
     return missing
 
 
+async def _forget_removed(db: AsyncSession, channel_id: int) -> None:
+    """YouTube being unreachable must not stop anything."""
+    try:
+        channel = await db.get(Channel, channel_id)
+        if channel.platform == "youtube" and channel.is_connected:
+            await ChannelService.forget_removed(db, channel)
+    except Exception as exc:
+        await Autopilot._reset(db)
+        logger.warning(f"[Autopilot] Could not check for removed videos: {type(exc).__name__}")
+
+
 async def start_if_needed(db: AsyncSession) -> bool:
     """Start a video run on GitHub when one is due. Called from every scheduled wake-up, because GitHub skips many of them."""
     global _last_start
@@ -70,9 +81,10 @@ async def start_if_needed(db: AsyncSession) -> bool:
     last = (await db.execute(select(func.max(AutomationRun.created_at)))).scalar()
     if last and now - (last if last.tzinfo else last.replace(tzinfo=timezone.utc)) < START_EVERY:
         return False
-    channels = (await db.execute(
-        select(Channel).where(Channel.is_active.is_(True), Channel.content_mode != "manual")
-    )).scalars().all()
+    automatic = select(Channel).where(Channel.is_active.is_(True), Channel.content_mode != "manual")
+    for channel_id in [c.id for c in (await db.execute(automatic)).scalars()]:
+        await _forget_removed(db, channel_id)
+    channels = (await db.execute(automatic)).scalars().all()
     ahead = timedelta(hours=settings.AUTOPILOT_HOURS_AHEAD)
     if not any([await ChannelService.count_free_slots(db, channel, ahead) for channel in channels]):
         return False
@@ -111,6 +123,8 @@ class Autopilot:
         )
         # Channels take turns, so the limit per run is shared fairly
         waiting = [(channel_id, name) for channel_id, name in rows.all()]
+        for channel_id, _ in waiting:
+            await _forget_removed(db, channel_id)
         while waiting and made < settings.AUTOPILOT_MAX_VIDEOS_PER_RUN:
             still_waiting = []
             for channel_id, name in waiting:

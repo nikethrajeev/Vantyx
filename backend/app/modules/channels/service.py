@@ -22,6 +22,7 @@ from app.modules.channels.publishers import (
     PublishError,
     PublishResult,
     edit_youtube_description,
+    planned_youtube_videos,
     publish_youtube,
 )
 from app.modules.distribution.service import (
@@ -339,6 +340,29 @@ class ChannelService:
             .values(status="published")
         )
         await db.commit()
+
+    @staticmethod
+    async def forget_removed(db: AsyncSession, channel: Channel) -> int:
+        """Free the posting times of videos the owner deleted or hid on YouTube. Returns how many."""
+        rows = list((await db.execute(select(PublishSchedule).where(
+            PublishSchedule.channel_id == channel.id, PublishSchedule.status == UPLOADED,
+            PublishSchedule.is_mock.is_(False), PublishSchedule.youtube_video_id.is_not(None),
+        ))).scalars())
+        account = await db.get(YouTubeAccount, channel.youtube_account_id) if channel.youtube_account_id else None
+        if not rows or not account or account.channel_id != channel.external_id:
+            return 0
+        token = await DistributionService.get_valid_access_token(db, account)
+        planned = {row.id: row.youtube_video_id for row in rows}
+        await db.commit()
+        there = await planned_youtube_videos(token, list(planned.values()))
+        gone = [schedule_id for schedule_id, video_id in planned.items() if video_id not in there]
+        if gone:
+            await db.execute(update(PublishSchedule).where(
+                PublishSchedule.id.in_(gone), PublishSchedule.status == UPLOADED
+            ).values(status="cancelled"))
+            await db.commit()
+            logger.info(f"[Channels] {channel.name}: {len(gone)} videos were removed on YouTube, so their times are free")
+        return len(gone)
 
     @staticmethod
     async def fail_interrupted(db: AsyncSession) -> None:
