@@ -19,6 +19,8 @@ COLORS = {
     "red": 0xFFE5484D, "blue": 0xFF3E7BFA, "green": 0xFF35A56B, "yellow": 0xFFFFC53D, "purple": 0xFF8E5BE8, "pink": 0xFFF277A8,
     "orange": 0xFFFF8A3D, "teal": 0xFF1FB5AD, "white": 0xFFF4F4F8, "black": 0xFF3A3648, "gray": 0xFF8A8FA3, "brown": 0xFF8A5A3C,
 }
+EYES = {"brown": 0xFF8A4B2A, "blue": 0xFF2F8FFF, "green": 0xFF2FB36B, "hazel": 0xFFC08A2E, "gray": 0xFF6F8199, "purple": 0xFF8E5BE8}
+OUTFITS = ("tee", "hoodie", "suit", "cardigan", "dress", "stripes", "jacket")
 HAIR_STYLES = ("short", "long", "bun", "curly", "spiky", "bald", "ponytail", "fluffy")
 POSES = ("idle", "talk", "point", "cry", "angry", "shocked", "phone", "hold", "walk", "sit", "wave", "think", "cheer", "sad", "run")
 EMOTIONS = ("neutral", "happy", "sad", "angry", "shocked", "scared", "smug", "crying")
@@ -36,6 +38,9 @@ class Look:
     suit: bool = False
     lashes: bool = False
     size: float = 1.0
+    eyes: str = "brown"
+    outfit: str = "tee"
+    accent: str = "yellow"  # second colour of the outfit
 
 
 @dataclass
@@ -241,7 +246,9 @@ def _hair_front(c: skia.Canvas, look: Look) -> None:
         p.quadTo(70, -78, -10, -66)
         p.quadTo(-90, -60, -136, -12)
         p.close()
-        shape(c, p, color)
+        shape(c, p, color, 8)
+        for a, b, d in (((-104, -70), (-96, -112), (-84, -150)), ((4, -96), (14, -140), (20, -176)), ((88, -92), (98, -124), (112, -150))):
+            c.drawPath(path([a, b, d], False), paint(shade(color, 0.34), 11, 0.85))
     elif style == "curly":
         for x, y in ((-96, -92), (-50, -122), (2, -130), (54, -120), (98, -88), (-22, -92), (34, -90)):
             oval(c, x, y, 44, 42, color, 6)
@@ -257,31 +264,45 @@ def _face(c: skia.Canvas, look: Look, emotion: str, t: float, mouth: float, seed
     wide = {"shocked": 1.28, "scared": 1.2, "angry": 0.86, "smug": 0.66, "sad": 0.92, "crying": 0.7}.get(emotion, 1.0)
     look_x = 7 + 4 * math.sin(t * 0.9 + seed)
     for side in (-1, 1):
-        x = 12 + side * 50
+        x = 12 + side * 54
         if blink or emotion == "happy" and not mouth and (t + seed) % 2.6 < 0.5:
-            c.drawPath(path([(x - 24, 4), (x, -10 if emotion == "happy" else 14), (x + 24, 4)], False), paint(INK, 8))
+            c.drawPath(path([(x - 33, 6), (x, -24 if emotion == "happy" else 18), (x + 33, 6)], False), paint(INK, 10))
         else:
-            oval(c, x, 0, 27, 33 * wide, 0xFFFFFFFF, 6)
-            small = 0.72 if emotion in ("shocked", "scared") else 1.0
-            oval(c, x + look_x, 4, 15 * small, 18 * small * min(1, wide), INK)
-            oval(c, x + look_x + 5, -4, 5, 6, 0xFFFFFFFF)
+            tall = 46 * wide
+            oval(c, x, -4, 37, tall, 0xFFFFFFFF, 7)
+            small = 0.66 if emotion in ("shocked", "scared") else 1.0
+            px, py, size = x + look_x * 0.9, 2, 25 * small
+            c.save()
+            eye = skia.Path()
+            eye.addOval(skia.Rect.MakeLTRB(x - 34, -4 - tall + 3, x + 34, -4 + tall - 3))
+            c.clipPath(eye, True)
+            oval(c, px, py, size, size * 1.12, EYES[look.eyes], 5)
+            oval(c, px, py + size * 0.42, size * 0.72, size * 0.5, shade(EYES[look.eyes], 0.42))
+            oval(c, px, py, size * 0.55, size * 0.62, INK)
+            oval(c, px + size * 0.36, py - size * 0.44, size * 0.34, size * 0.38, 0xFFFFFFFF)
+            oval(c, px - size * 0.42, py + size * 0.42, size * 0.17, size * 0.18, 0xFFFFFFFF)
+            c.drawRect(skia.Rect.MakeLTRB(x - 40, -4 - tall, x + 40, -4 - tall + 14), paint(0xFF9FA6C9, 0, 0.35))
+            if emotion == "crying":
+                oval(c, x, -4 + tall, 34, 15, 0xFF9ADCFF)
+            c.restore()
             if wide < 0.9 and emotion != "crying":  # a heavy eyelid
                 c.save()
-                c.clipRect(skia.Rect.MakeLTRB(x - 40, -50, x + 40, -14 * wide))
-                oval(c, x, 0, 30, 36, SKINS[look.skin], 6)
+                c.clipRect(skia.Rect.MakeLTRB(x - 48, -70, x + 48, -4 - tall * 0.42))
+                oval(c, x, -4, 39, tall + 3, shade(SKINS[look.skin], -0.07), 7)
                 c.restore()
         if look.lashes:
-            c.drawLine(x + side * 22, -20 * wide, x + side * 36, -32 * wide, paint(INK, 6))
+            for dx, dy, far in ((24, -34, 20), (34, -18, 20)):
+                c.drawLine(x + side * dx, dy * wide, x + side * (dx + far), (dy - 15) * wide, paint(INK, 8))
         inner, outer = {
             "angry": (22, -14), "sad": (-20, 10), "crying": (-22, 12), "shocked": (-22, -22), "scared": (-24, 0),
             "smug": (4, -16) if side > 0 else (4, 2), "happy": (-8, -4),
         }.get(emotion, (0, 0))
-        y = -56
-        c.drawPath(path([(x - side * 28, y + inner), (x, y - 7 + (inner + outer) / 2), (x + side * 30, y + outer)], False), paint(shade(HAIRS[look.hair], -0.25), 12))
-    c.drawPath(path([(14, 18), (32, 38), (12, 42)], False), paint(shade(SKINS[look.skin], -0.3), 7))
+        y = -70
+        c.drawPath(path([(x - side * 28, y + inner), (x, y - 7 + (inner + outer) / 2), (x + side * 30, y + outer)], False), paint(shade(HAIRS[look.hair], -0.25), 16))
+    c.drawPath(path([(16, 36), (30, 48), (14, 52)], False), paint(shade(SKINS[look.skin], -0.34), 8))
     if emotion in ("happy", "crying", "sad", "smug"):
         for x in (-62, 88):
-            oval(c, x, 46, 23, 13, 0x55FF5A6E)
+            oval(c, x - (2 if x < 0 else -4), 56, 27, 15, 0x66FF5A6E)
     if look.beard:
         color, dark = HAIRS[look.hair], shade(HAIRS[look.hair], -0.16)
         # Curls along the jaw, longest at the chin, so it cannot be mistaken for a mask
@@ -291,9 +312,9 @@ def _face(c: skia.Canvas, look: Look, emotion: str, t: float, mouth: float, seed
         c.drawPath(path([(-112, 46), (-94, 104), (-40, 150), (14, 160), (66, 148), (106, 102), (118, 44), (84, 92), (14, 122), (-60, 96)]), paint(color))
         for x, y, bend in ((-70, 112, -14), (-26, 140, -8), (16, 150, 0), (56, 138, 8), (92, 106, 14)):
             c.drawPath(path([(x, y - 14), (x + bend, y + 4), (x + bend * 0.6, y + 22)], False), paint(dark, 6))
-    cx, cy = 14, 76
+    cx, cy = 14, 86
     if mouth > 0.08:
-        w, h = 34 + 8 * mouth, 8 + 34 * mouth
+        w, h = 40 + 12 * mouth, 8 + 40 * mouth
         mouth_shape = path([(cx - w, cy - 4), (cx - w * 0.5, cy - 10), (cx + w * 0.5, cy - 10), (cx + w, cy - 4), (cx + w * 0.7, cy + h), (cx - w * 0.7, cy + h)])
         c.drawPath(mouth_shape, paint(0xFF6B1F34))
         c.save()
@@ -303,9 +324,10 @@ def _face(c: skia.Canvas, look: Look, emotion: str, t: float, mouth: float, seed
         c.restore()
         c.drawPath(mouth_shape, paint(INK, 7))
     elif emotion == "shocked":
-        oval(c, cx, cy + 12, 21, 29, 0xFF6B1F34, 7)
+        oval(c, cx, cy + 16, 27, 36, 0xFF6B1F34, 7)
+        oval(c, cx, cy + 38, 17, 10, 0xFFF0788C)
     elif emotion == "happy":
-        smile = path([(cx - 48, cy - 12), (cx, cy - 2), (cx + 48, cy - 12), (cx + 30, cy + 34), (cx - 30, cy + 34)])
+        smile = path([(cx - 60, cy - 16), (cx, cy - 4), (cx + 60, cy - 16), (cx + 36, cy + 40), (cx - 36, cy + 40)])
         shape(c, smile, 0xFFFFFFFF, 7)
     else:
         bend = {"sad": -18, "crying": -24, "angry": -14, "scared": -10, "smug": 18}.get(emotion, 7)
@@ -329,9 +351,10 @@ def _face(c: skia.Canvas, look: Look, emotion: str, t: float, mouth: float, seed
             c.drawLine(168 + 12 * k * math.cos(r), -150 + 12 * k * math.sin(r), 168 + 30 * k * math.cos(r), -150 + 30 * k * math.sin(r), paint(0xFFE5484D, 11))
     if look.glasses:
         for side in (-1, 1):
-            c.drawCircle(12 + side * 52, 2, 42, paint(0x30CFE8FF))
-            c.drawCircle(12 + side * 52, 2, 42, paint(INK, 7))
-        c.drawLine(2, 0, 22, 0, paint(INK, 7))
+            c.drawCircle(12 + side * 56, 0, 52, paint(0x28CFE8FF))
+            c.drawCircle(12 + side * 56, 0, 52, paint(INK, 8))
+            c.drawLine(12 + side * 56 - 26, -26, 12 + side * 56 - 8, -38, paint(0xFFFFFFFF, 7, 0.85))
+        c.drawLine(7, -4, 17, -4, paint(INK, 8))
 
 
 def _prop(c: skia.Canvas, name: str, x: float, y: float, t: float) -> None:
@@ -372,6 +395,55 @@ def _prop(c: skia.Canvas, name: str, x: float, y: float, t: float) -> None:
         box(c, -62, -56, 124, 110, 0xFF8E5BE8, 6, 7)
         box(c, -40, -30, 80, 16, 0xFFFFE08A, 3)
     c.restore()
+
+
+def _clothes(c: skia.Canvas, look: Look, y: float, hip: float, shirt: int) -> None:
+    """Details on the front of the body, already clipped to its shape."""
+    accent = COLORS[look.accent]
+    if look.suit or look.outfit == "suit":
+        shape(c, path([(-44, y - 112), (0, y + 66), (44, y - 112)]), 0xFFFFFFFF, 6)
+        shape(c, path([(-15, y - 82), (15, y - 82), (21, y + 16), (0, y + 46), (-21, y + 16)]), accent, 5)
+        for side in (-1, 1):
+            shape(c, path([(side * 46, y - 118), (side * 84, y - 84), (side * 58, y - 40), (side * 4, y + 78)]), shade(shirt, -0.2), 6)
+        for dy in (96, 144):
+            oval(c, 0, y + dy, 8, 8, 0xFFFFC53D, 4)
+        shape(c, path([(40, y + 2), (82, y - 4), (76, y - 26), (52, y - 30)]), accent, 5)
+    elif look.outfit == "hoodie":
+        shape(c, path([(-62, y - 116), (-34, y - 62), (0, y - 46), (34, y - 62), (62, y - 116)]), shade(shirt, -0.3), 6)
+        for side in (-1, 1):
+            c.drawLine(side * 24, y - 58, side * 27, y + 8, paint(INK, 13))
+            c.drawLine(side * 24, y - 58, side * 27, y + 6, paint(0xFFFFFFFF, 6))
+        bolt = skia.Path()
+        for k, (dx, dy) in enumerate(((10, 22), (-26, 72), (-4, 72), (-14, 116), (28, 58), (5, 58), (20, 22))):
+            (bolt.lineTo if k else bolt.moveTo)(dx, y + dy)
+        bolt.close()
+        shape(c, bolt, accent, 6)
+        c.drawLine(-120, hip + 20, 120, hip + 20, paint(shade(shirt, -0.3), 20))
+    elif look.outfit == "cardigan":
+        shape(c, path([(-50, y - 114), (-30, y + 60), (-34, hip + 60), (34, hip + 60), (30, y + 60), (50, y - 114)]), accent, 6)
+        for dy in (20, 80, 140):
+            oval(c, -48, y + dy, 8, 8, 0xFFFFE08A, 4)
+        for dy in range(-60, 220, 30):
+            c.drawLine(-22, y + dy, 24, y + dy, paint(shade(accent, -0.16), 5))
+    elif look.outfit == "stripes":
+        for k, dy in enumerate(range(-90, 220, 46)):
+            box(c, -140, y + dy, 280, 22, accent)
+    elif look.outfit == "jacket":
+        shape(c, path([(-40, y - 114), (-34, hip + 60), (40, hip + 60), (44, y - 114)]), accent, 6)
+        for side in (-1, 1):
+            shape(c, path([(side * 42, y - 120), (side * 92, y - 92), (side * 70, y - 34), (side * 38, y - 50)]), shade(shirt, -0.22), 6)
+        c.drawLine(-46, y - 20, -42, hip + 40, paint(0xFFE9EBF2, 6))
+    elif look.outfit == "dress":
+        shape(c, path([(-58, y - 114), (-30, y - 74), (0, y - 64), (30, y - 74), (58, y - 114)]), 0xFFFFFFFF, 6)
+        for k in range(5):
+            oval(c, -24 + k * 12, y - 52 + 6 * math.sin(math.pi * k / 4), 7, 7, 0xFFFFF6DC, 3)
+    else:
+        star = skia.Path()
+        for k in range(10):
+            radius, angle = (40 if k % 2 == 0 else 17), math.radians(-90 + 36 * k)
+            (star.lineTo if k else star.moveTo)(radius * math.cos(angle), y + 46 + radius * math.sin(angle))
+        star.close()
+        shape(c, star, accent, 6)
 
 
 def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, arrive: float = 1.0) -> Point:
@@ -421,33 +493,54 @@ def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, 
         c.save()
         c.translate(*head)
         c.rotate(tilt * 0.5)
+        c.scale(1.15, 1.1)
         _hair_back(c, look, 6 * math.sin(t * 2.1))
         c.restore()
     limb(c, b0, elbow(b0, b1, 250, 1 if back[1] > -60 else -1), b1, 46, shade(sleeve, -0.12))
     oval(c, *b1, 31, 31, SKINS[look.skin], 7)
 
     torso = path([(-96, chest[1] - 92), (-40, chest[1] - 106), (40, chest[1] - 106), (96, chest[1] - 92), (112, chest[1]), (100, hip + 34), (40, hip + 44), (-40, hip + 44), (-100, hip + 34), (-112, chest[1])])
+    if look.outfit == "hoodie":  # the hood behind the neck
+        shape(c, path([(-92, chest[1] - 70), (-84, chest[1] - 142), (0, chest[1] - 158), (84, chest[1] - 142), (92, chest[1] - 70)]), shade(shirt, -0.22))
     shape(c, torso, shirt)
     c.save()
     c.clipPath(torso, True)
     box(c, -130, chest[1] - 120, 62, 400, shade(shirt, -0.14))
-    if look.suit:
-        shape(c, path([(-36, chest[1] - 110), (0, chest[1] + 60), (36, chest[1] - 110)]), 0xFFFFFFFF, 6)
-        shape(c, path([(-13, chest[1] - 82), (13, chest[1] - 82), (17, chest[1] + 16), (0, chest[1] + 40), (-17, chest[1] + 16)]), 0xFFE5484D, 5)
-        for dy in (90, 140):
-            oval(c, 0, chest[1] + dy, 6, 6, INK)
+    _clothes(c, look, chest[1], hip, shirt)
     c.restore()
+    if look.outfit == "dress" and pose != "sit":
+        swing = 8 * math.sin(t * 2.4)
+        skirt = skia.Path()
+        skirt.moveTo(-101, hip - 22)
+        skirt.quadTo(-120, hip + 60, -158 + swing, hip + 128)
+        skirt.quadTo(0, hip + 168, 158 + swing, hip + 128)
+        skirt.quadTo(120, hip + 60, 101, hip - 22)
+        skirt.close()
+        shape(c, skirt, shirt)
+        for dx in (-52, 0, 52):
+            c.drawLine(dx, hip + 12, dx * 1.5 + swing, hip + 118, paint(shade(shirt, -0.2), 6))
+        box(c, -106, hip - 36, 212, 28, COLORS[look.accent], 10, 6)
 
     box(c, -27, chest[1] - 138, 54, 50, shade(SKINS[look.skin], -0.14), 12, 7)
     c.save()
     c.translate(*head)
     c.rotate(tilt)
+    c.translate(0, 18)
+    c.scale(1.17, 1.17)
+    c.translate(0, -32)
     if look.hair_style != "long":
         _hair_back(c, look, 6 * math.sin(t * 2.1))
     for side in (-1, 1):
         oval(c, side * 130, 12, 23, 30, shade(SKINS[look.skin], -0.08), 7)
     skull = path([(-128, -70), (-134, 30), (-96, 112), (0, 142), (96, 112), (134, 30), (128, -70), (70, -146), (-70, -146)])
     shape(c, skull, SKINS[look.skin])
+    c.save()
+    c.clipPath(skull, True)
+    oval(c, -150, 20, 62, 170, shade(SKINS[look.skin], -0.12))
+    if look.hair_style not in ("bald", "fluffy"):
+        oval(c, 0, -96, 190, 62, shade(SKINS[look.skin], -0.14))  # the hair's shadow
+    c.restore()
+    c.drawPath(skull, paint(INK, 7))
     _face(c, look, actor.emotion, t, mouth, seed)
     _hair_front(c, look)
     c.restore()

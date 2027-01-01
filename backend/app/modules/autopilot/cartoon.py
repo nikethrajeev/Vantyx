@@ -14,14 +14,14 @@ from app.modules.autopilot.toon import Actor, Look, Scene
 
 # The same faces in every video, so that viewers get to know them
 CAST: Dict[str, tuple] = {
-    "Leo": ("the young man who usually tells the story", Look("tan", "black", "spiky", "blue", "gray")),
-    "Mr. Grump": ("a bald, angry man in a suit: boss, landlord, rich man or lawyer", Look("light", "brown", "bald", "gray", "black", glasses=True, suit=True)),
-    "Grandpa Joe": ("a kind old man with a white beard", Look("light", "white", "fluffy", "green", "brown", beard=True)),
-    "Maya": ("a young woman: sister, wife, friend or colleague", Look("brown", "black", "long", "pink", "blue", lashes=True, size=0.95)),
-    "Mom": ("a middle-aged woman: mother, aunt or neighbour", Look("tan", "brown", "bun", "purple", "gray", lashes=True, size=0.96)),
-    "Rex": ("a smug young man: rival, bad brother or fake friend", Look("light", "red", "curly", "orange", "blue")),
-    "Mrs. Stone": ("an elegant older woman: stepmother, judge or millionaire", Look("light", "gray", "bun", "red", "black", glasses=True, lashes=True)),
-    "Kid": ("a child of about eight", Look("tan", "brown", "short", "yellow", "blue", size=0.72)),
+    "Leo": ("the young man who usually tells the story", Look("tan", "black", "spiky", "blue", "gray", eyes="brown", outfit="hoodie", accent="yellow")),
+    "Mr. Grump": ("a bald, angry man in a suit: boss, landlord, rich man or lawyer", Look("light", "brown", "bald", "gray", "black", glasses=True, suit=True, eyes="gray", accent="red")),
+    "Grandpa Joe": ("a kind old man with a white beard", Look("light", "white", "fluffy", "green", "brown", beard=True, eyes="blue", outfit="cardigan", accent="white")),
+    "Maya": ("a young woman: sister, wife, friend or colleague", Look("brown", "black", "long", "pink", "blue", lashes=True, size=0.95, eyes="green", outfit="jacket", accent="yellow")),
+    "Mom": ("a middle-aged woman: mother, aunt or neighbour", Look("tan", "brown", "bun", "purple", "gray", lashes=True, size=0.96, eyes="hazel", outfit="dress", accent="yellow")),
+    "Rex": ("a smug young man: rival, bad brother or fake friend", Look("light", "red", "curly", "orange", "blue", eyes="green", outfit="jacket", accent="black")),
+    "Mrs. Stone": ("an elegant older woman: stepmother, judge or millionaire", Look("light", "gray", "bun", "red", "black", glasses=True, lashes=True, eyes="purple", outfit="dress", accent="black")),
+    "Kid": ("a child of about eight", Look("tan", "brown", "short", "yellow", "blue", size=0.74, eyes="blue", outfit="stripes", accent="red")),
 }
 PROPS = ("phone", "letter", "box", "money", "key", "flowers", "book")
 # Every story starts from a random mix of these, because the AI alone keeps returning to the same plot
