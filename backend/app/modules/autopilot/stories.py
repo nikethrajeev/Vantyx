@@ -23,6 +23,7 @@ WIDTH, HEIGHT = 1080, 1920
 ENDING_SECONDS = 1.2
 GROUNDED = ("news", "facts", "topic")
 STORY_TYPES = {
+    "animated": "an original cartoon with a twist",  # written and drawn by cartoon.py
     # Listed in the order a channel rotates through them
     "drama": "an original first-person drama (family, revenge, relationships or work) with a satisfying twist",
     "facts": "an amazing true story from history, science or the world",
@@ -45,6 +46,8 @@ class Story:
     description: str = ""  # shown under the video. AI use is declared through YouTube's own setting instead
     parts: List[int] = field(default_factory=list)  # for each line, the number of the fact it belongs to
     ending: str = ""  # big words on the last picture
+    scenes: list = field(default_factory=list)  # drawings for an animated story
+    mood: str = "playful"
 
 
 def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Material], notes: str = "") -> str:
@@ -176,6 +179,10 @@ def parse_story(kind: str, data: Dict[str, Any], material: List[sources.Material
 
 
 async def write_story(kind: str, topic: str, avoid: List[str], notes: str = "") -> Optional[Story]:
+    if kind == "animated":
+        from app.modules.autopilot import cartoon
+
+        return await cartoon.write(topic, avoid, notes)
     material: List[sources.Material] = []
     if kind in GROUNDED:
         used = {a.lower() for a in avoid}
@@ -260,6 +267,10 @@ async def make_story_video(
     story: Story, voice_name: str, destination: Path, library: Sequence[Gameplay] = ()
 ) -> float:
     """Create the finished vertical video. Returns its length in seconds. Gameplay from a `library` adds its credit."""
+    if story.scenes:
+        from app.modules.autopilot import cartoon
+
+        return await cartoon.film(story, voice_name, destination)
     if not library and not settings.PIXABAY_API_KEY:
         raise RuntimeError("PIXABAY_API_KEY is not set.")
     with tempfile.TemporaryDirectory() as tmp:

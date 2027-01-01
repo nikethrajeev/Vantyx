@@ -27,7 +27,7 @@ dependencies = [
 # Free on-device speech recognition for captions. Needed where videos render, not on the web server.
 captions = ["faster-whisper>=1.0.3"]
 # Everything the automatic video maker needs, including the free AI voice
-autopilot = ["faster-whisper>=1.0.3", "kokoro-onnx>=0.7.0"]
+autopilot = ["faster-whisper>=1.0.3", "kokoro-onnx>=0.7.0", "skia-python>=138"]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",

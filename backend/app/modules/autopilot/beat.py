@@ -6,6 +6,7 @@ from typing import List
 
 RATE = 44100
 STYLES = {"phonk": 136, "synthwave": 118}  # beats per minute
+STORY_MOODS = {"playful": (0, 4, 7, 9), "tense": (0, 3, 7, 8), "warm": (0, 4, 7, 11)}
 
 
 def _tone(np, frequency: float, seconds: float, shape: str = "sine"):
@@ -113,6 +114,50 @@ def make_beat(style: str, seconds: float, drops: List[float], destination: Path)
     mix[-ending:] *= np.linspace(1, 0, ending)[:, None]
     mix = np.tanh(mix * 0.9)
     mix *= 0.9 / max(1e-6, np.abs(mix).max())
+    with wave.open(str(destination), "wb") as f:
+        f.setnchannels(2)
+        f.setsampwidth(2)
+        f.setframerate(RATE)
+        f.writeframes((mix * 32767).astype("<i2").tobytes())
+
+
+def make_story_music(mood: str, seconds: float, destination: Path) -> None:
+    """Soft plucked notes over a low pad, quiet enough to talk over."""
+    import numpy as np
+
+    steps = STORY_MOODS[mood]
+    beat = 60 / (84 if mood == "tense" else 104)
+    mix = np.zeros((int((seconds + 3) * RATE), 2))
+    roots = (0, -3, -5, -7) if mood != "tense" else (0, 0, -4, -5)
+
+    def play(sound, when: float, volume: float, side: float) -> None:
+        at = int(when * RATE)
+        end = min(len(mix), at + len(sound))
+        if end > at:
+            mix[at:end, 0] += sound[: end - at] * volume * (1 - side)
+            mix[at:end, 1] += sound[: end - at] * volume * (1 + side)
+
+    def pluck(semitones: int, length: float, speed: float):
+        tone = _tone(np, _note(semitones, 220), length) + 0.35 * _tone(np, _note(semitones, 440), length)
+        return _fade(np, tone + 0.12 * _tone(np, _note(semitones, 660), length), speed)
+
+    pattern = (0, 2, 1, 3, 2, 1, 3, 2)
+    for index in range(int(seconds / beat * 2) + 1):
+        bar = index // 8
+        root = roots[bar % 4]
+        when = index * beat / 2
+        if mood != "tense" or index % 2 == 0:
+            play(pluck(root + steps[pattern[index % 8]] + (12 if index % 8 in (3, 6) else 0), 1.2, 4.5), when, 0.16, 0.3 if index % 2 else -0.3)
+        if index % 8 == 0:
+            pad = sum(_tone(np, _note(root + k, 110), beat * 4.2) for k in steps[:3])
+            edge = int(0.4 * RATE)
+            pad[:edge] *= np.linspace(0, 1, edge)
+            pad[-edge:] *= np.linspace(1, 0, edge)
+            play(pad, when, 0.055, 0.0)
+    mix = mix[: int(seconds * RATE)]
+    ending = min(len(mix), RATE)
+    mix[-ending:] *= np.linspace(1, 0, ending)[:, None]
+    mix *= 0.8 / max(1e-6, np.abs(mix).max())
     with wave.open(str(destination), "wb") as f:
         f.setnchannels(2)
         f.setsampwidth(2)

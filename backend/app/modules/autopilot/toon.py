@@ -1,0 +1,707 @@
+"""Cartoon characters and places, drawn from scratch. Nothing here comes from another video or picture."""
+
+import math
+import random
+from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import List, Tuple
+
+import skia
+
+WIDTH, HEIGHT, FPS = 1080, 1920, 30
+GROUND = 1610
+INK = 0xFF2A1F3D
+Point = Tuple[float, float]
+
+SKINS = {"light": 0xFFFFD3B6, "tan": 0xFFE8AE84, "brown": 0xFFB87850, "dark": 0xFF7D4E36}
+HAIRS = {"black": 0xFF2B2433, "brown": 0xFF6B4028, "blonde": 0xFFF2C14E, "red": 0xFFC9502C, "gray": 0xFFC9CCD6, "white": 0xFFF1F1F5}
+COLORS = {
+    "red": 0xFFE5484D, "blue": 0xFF3E7BFA, "green": 0xFF35A56B, "yellow": 0xFFFFC53D, "purple": 0xFF8E5BE8, "pink": 0xFFF277A8,
+    "orange": 0xFFFF8A3D, "teal": 0xFF1FB5AD, "white": 0xFFF4F4F8, "black": 0xFF3A3648, "gray": 0xFF8A8FA3, "brown": 0xFF8A5A3C,
+}
+HAIR_STYLES = ("short", "long", "bun", "curly", "spiky", "bald", "ponytail")
+POSES = ("idle", "talk", "point", "cry", "angry", "shocked", "phone", "hold", "walk", "sit", "wave", "think", "cheer", "sad", "run")
+EMOTIONS = ("neutral", "happy", "sad", "angry", "shocked", "scared", "smug", "crying")
+
+
+@dataclass
+class Look:
+    skin: str = "light"
+    hair: str = "brown"
+    hair_style: str = "short"
+    shirt: str = "blue"
+    pants: str = "black"
+    glasses: bool = False
+    beard: bool = False
+    suit: bool = False
+    lashes: bool = False
+    size: float = 1.0
+
+
+@dataclass
+class Actor:
+    look: Look
+    x: float  # 0 is the left edge, 1 the right edge
+    pose: str = "idle"
+    emotion: str = "neutral"
+    left: bool = False  # facing left
+    talking: bool = False
+    prop: str = ""
+    enters: str = ""  # "left" or "right" when walking in
+
+
+@dataclass
+class Scene:
+    place: str
+    actors: List[Actor] = field(default_factory=list)
+    night: bool = False
+    close: int = -1  # the actor to zoom in on
+    weather: str = ""  # rain or snow
+    car: str = ""  # "parked" or "broken"
+
+
+# ---------------- Drawing tools ----------------
+
+def paint(color: int, width: float = 0, alpha: float = 1.0) -> skia.Paint:
+    p = skia.Paint(AntiAlias=True, Color=color)
+    if width:
+        p.setStyle(skia.Paint.kStroke_Style)
+        p.setStrokeWidth(width)
+        p.setStrokeCap(skia.Paint.kRound_Cap)
+        p.setStrokeJoin(skia.Paint.kRound_Join)
+    if alpha < 1:
+        p.setAlphaf(alpha)
+    return p
+
+
+def shade(color: int, amount: float) -> int:
+    """Darker below zero, lighter above."""
+    parts = [(color >> s) & 255 for s in (16, 8, 0)]
+    target = 255 if amount > 0 else 0
+    r, g, b = (round(v + (target - v) * abs(amount)) for v in parts)
+    return 0xFF000000 | r << 16 | g << 8 | b
+
+
+def path(points: List[Point], close: bool = True) -> skia.Path:
+    """A smooth line through the points."""
+    p = skia.Path()
+    n = len(points)
+    if close:
+        mids = [((points[i][0] + points[(i + 1) % n][0]) / 2, (points[i][1] + points[(i + 1) % n][1]) / 2) for i in range(n)]
+        p.moveTo(*mids[-1])
+        for i in range(n):
+            p.quadTo(*points[i], *mids[i])
+        p.close()
+    else:
+        p.moveTo(*points[0])
+        for i in range(1, n - 1):
+            end = points[i + 1] if i == n - 2 else ((points[i][0] + points[i + 1][0]) / 2, (points[i][1] + points[i + 1][1]) / 2)
+            p.quadTo(*points[i], *end)
+    return p
+
+
+def shape(c: skia.Canvas, p: skia.Path, color: int, line: float = 7) -> None:
+    c.drawPath(p, paint(color))
+    if line:
+        c.drawPath(p, paint(INK, line))
+
+
+def box(c: skia.Canvas, x: float, y: float, w: float, h: float, color: int, r: float = 0, line: float = 0) -> None:
+    rect = skia.RRect.MakeRectXY(skia.Rect.MakeXYWH(x, y, w, h), r, r)
+    c.drawRRect(rect, paint(color))
+    if line:
+        c.drawRRect(rect, paint(INK, line))
+
+
+def oval(c: skia.Canvas, x: float, y: float, rx: float, ry: float, color: int, line: float = 0) -> None:
+    rect = skia.Rect.MakeLTRB(x - rx, y - ry, x + rx, y + ry)
+    c.drawOval(rect, paint(color))
+    if line:
+        c.drawOval(rect, paint(INK, line))
+
+
+# Gradients are slow to compute, so each one is drawn once, small, and stretched from then on
+SMOOTH = skia.SamplingOptions(skia.FilterMode.kLinear)
+
+
+@lru_cache(maxsize=256)
+def _fade_image(top: int, bottom: int) -> skia.Image:
+    surface = skia.Surface(4, 256)
+    shader = skia.GradientShader.MakeLinear([(0, 0), (0, 256)], [top, bottom])
+    surface.getCanvas().drawPaint(skia.Paint(Shader=shader))
+    return surface.makeImageSnapshot()
+
+
+@lru_cache(maxsize=64)
+def _glow_image(color: int) -> skia.Image:
+    surface = skia.Surface(256, 256)
+    shader = skia.GradientShader.MakeRadial((128, 128), 128, [0xFF000000 | color & 0xFFFFFF, color & 0xFFFFFF])
+    surface.getCanvas().drawPaint(skia.Paint(Shader=shader))
+    return surface.makeImageSnapshot()
+
+
+@lru_cache(maxsize=1)
+def _edge_image() -> skia.Image:
+    surface = skia.Surface(WIDTH // 4, HEIGHT // 4)
+    shader = skia.GradientShader.MakeRadial(
+        (WIDTH / 8, HEIGHT / 8), 1250 / 4, [0x00000000, 0x00000000, 0x77000000], [0, 0.62, 1]
+    )
+    surface.getCanvas().drawPaint(skia.Paint(Shader=shader))
+    return surface.makeImageSnapshot()
+
+
+def fill(c: skia.Canvas, top: int, bottom: int, y0: float = 0, y1: float = HEIGHT) -> None:
+    c.drawImageRect(_fade_image(top, bottom), skia.Rect.MakeLTRB(-400, y0, WIDTH + 400, y1), SMOOTH)
+
+
+def glow(c: skia.Canvas, x: float, y: float, r: float, color: int, alpha: float) -> None:
+    c.drawImageRect(_glow_image(color), skia.Rect.MakeLTRB(x - r, y - r, x + r, y + r), SMOOTH, skia.Paint(Alphaf=alpha))
+
+
+def limb(c: skia.Canvas, a: Point, b: Point, d: Point, width: float, color: int) -> None:
+    p = skia.Path()
+    p.moveTo(*a)
+    p.quadTo(*b, *d)
+    c.drawPath(p, paint(INK, width + 13))
+    c.drawPath(p, paint(color, width))
+
+
+def elbow(a: Point, d: Point, length: float, bend: float) -> Point:
+    """Where the arm bends so that it always has its full length."""
+    dx, dy = d[0] - a[0], d[1] - a[1]
+    far = max(1.0, math.hypot(dx, dy))
+    out = math.sqrt(max(0.0, length**2 - min(far, length) ** 2)) * 0.9
+    return (a[0] + d[0]) / 2 - dy / far * out * bend, (a[1] + d[1]) / 2 + dx / far * out * bend
+
+
+# ---------------- Characters ----------------
+
+def _hands(pose: str, t: float) -> Tuple[Point, Point]:
+    """Where the back and the front hand are, measured from the middle of the chest."""
+    s = math.sin
+    rest = ((-118, 200 + 4 * s(t * 2)), (118, 200 + 4 * s(t * 2 + 1)))
+    return {
+        "talk": ((-118, 195), (150 + 16 * s(t * 5), 55 + 26 * s(t * 6.3))),
+        "point": ((-122, 185), (250 + 7 * s(t * 9), -20 + 5 * s(t * 7))),
+        "cry": ((-52, -100 + 7 * s(t * 11)), (52, -100 + 7 * s(t * 11 + 1))),
+        "angry": ((-150, 70 + 15 * s(t * 15)), (150, 60 + 15 * s(t * 15 + 2))),
+        "shocked": ((-128, -75 + 6 * s(t * 20)), (128, -75 + 6 * s(t * 20))),
+        "phone": ((-118, 195), (112, -118 + 3 * s(t * 3))),
+        "hold": ((-60, 105 + 4 * s(t * 2)), (78, 105 + 4 * s(t * 2))),
+        "wave": ((-118, 195), (175 + 32 * s(t * 11), -165)),
+        "think": ((-40, 110), (50, -42 + 4 * s(t * 3))),
+        "cheer": ((-205, -215 + 30 * s(t * 11)), (205, -215 + 30 * s(t * 11 + 0.5))),
+        "sad": ((-92, 218), (92, 218)),
+        "sit": ((-85, 165), (95, 165)),
+        "walk": ((-90 + 75 * s(t * 8), 165), (90 - 75 * s(t * 8), 165)),
+        "run": ((-90 + 120 * s(t * 13), 85), (90 - 120 * s(t * 13), 85)),
+    }.get(pose, rest)
+
+
+def _hair_back(c: skia.Canvas, look: Look, sway: float) -> None:
+    color = HAIRS[look.hair]
+    if look.hair_style == "long":
+        shape(c, path([(-150, -60), (-165, 90), (-150 + sway, 235), (-60, 215), (60, 215), (150 + sway, 235), (165, 90), (150, -60), (80, -165), (-80, -165)]), shade(color, -0.12))
+    elif look.hair_style == "ponytail":
+        shape(c, path([(-95, -90), (-205, -70), (-225 + sway * 2, 70), (-190 + sway * 2, 165), (-150 + sway, 60), (-105, 0)]), shade(color, -0.12))
+    elif look.hair_style == "bun":
+        oval(c, 0, -178, 66, 60, shade(color, -0.08), 7)
+    elif look.hair_style == "curly":
+        for angle in range(-200, 21, 22):
+            a = math.radians(angle)
+            oval(c, 128 * math.cos(a), -28 + 128 * math.sin(a), 52, 52, shade(color, -0.1), 7)
+
+
+def _hair_front(c: skia.Canvas, look: Look) -> None:
+    color, style = HAIRS[look.hair], look.hair_style
+    if style == "bald":
+        for side in (-1, 1):
+            shape(c, path([(side * 118, -48), (side * 140, -20), (side * 132, 30), (side * 112, 12)]), color, 6)
+        return
+    if style == "spiky":
+        p = skia.Path()
+        p.moveTo(-136, -12)
+        for x, y in ((-162, -110), (-98, -98), (-92, -190), (-28, -128), (18, -212), (52, -128), (122, -178), (112, -96), (166, -92), (136, -12)):
+            p.lineTo(x, y)
+        p.quadTo(70, -78, -10, -66)
+        p.quadTo(-90, -60, -136, -12)
+        p.close()
+        shape(c, p, color)
+    elif style == "curly":
+        for x, y in ((-96, -92), (-50, -122), (2, -130), (54, -120), (98, -88), (-22, -92), (34, -90)):
+            oval(c, x, y, 44, 42, color, 6)
+        for x, y in ((-60, -98), (0, -106), (58, -96)):
+            oval(c, x, y, 40, 34, color)
+    else:
+        shape(c, path([(-138, 10), (-148, -70), (-100, -158), (0, -178), (100, -158), (148, -70), (138, 10), (112, -56), (60, -78), (-30, -62), (-96, -40)]), color)
+        c.drawPath(path([(-70, -130), (-10, -148), (50, -140)], False), paint(shade(color, 0.28), 10, 0.7))
+
+
+def _face(c: skia.Canvas, look: Look, emotion: str, t: float, mouth: float, seed: int) -> None:
+    blink = (t + seed * 1.37) % 3.4 < 0.13 and emotion not in ("shocked", "scared")
+    wide = {"shocked": 1.28, "scared": 1.2, "angry": 0.86, "smug": 0.66, "sad": 0.92, "crying": 0.7}.get(emotion, 1.0)
+    look_x = 7 + 4 * math.sin(t * 0.9 + seed)
+    for side in (-1, 1):
+        x = 12 + side * 50
+        if blink or emotion == "happy" and not mouth and (t + seed) % 2.6 < 0.5:
+            c.drawPath(path([(x - 24, 4), (x, -10 if emotion == "happy" else 14), (x + 24, 4)], False), paint(INK, 8))
+        else:
+            oval(c, x, 0, 27, 33 * wide, 0xFFFFFFFF, 6)
+            small = 0.72 if emotion in ("shocked", "scared") else 1.0
+            oval(c, x + look_x, 4, 15 * small, 18 * small * min(1, wide), INK)
+            oval(c, x + look_x + 5, -4, 5, 6, 0xFFFFFFFF)
+            if wide < 0.9 and emotion != "crying":  # a heavy eyelid
+                c.save()
+                c.clipRect(skia.Rect.MakeLTRB(x - 40, -50, x + 40, -14 * wide))
+                oval(c, x, 0, 30, 36, SKINS[look.skin], 6)
+                c.restore()
+        if look.lashes:
+            c.drawLine(x + side * 22, -20 * wide, x + side * 36, -32 * wide, paint(INK, 6))
+        inner, outer = {
+            "angry": (22, -14), "sad": (-20, 10), "crying": (-22, 12), "shocked": (-22, -22), "scared": (-24, 0),
+            "smug": (4, -16) if side > 0 else (4, 2), "happy": (-8, -4),
+        }.get(emotion, (0, 0))
+        y = -56
+        c.drawPath(path([(x - side * 28, y + inner), (x, y - 7 + (inner + outer) / 2), (x + side * 30, y + outer)], False), paint(shade(HAIRS[look.hair], -0.25), 12))
+    c.drawPath(path([(14, 18), (32, 38), (12, 42)], False), paint(shade(SKINS[look.skin], -0.3), 7))
+    if emotion in ("happy", "crying", "sad", "smug"):
+        for x in (-62, 88):
+            oval(c, x, 46, 23, 13, 0x55FF5A6E)
+    if look.beard:
+        shape(c, path([(-112, 28), (-100, 112), (0, 158), (104, 112), (116, 28), (72, 58), (12, 52), (-60, 58)]), HAIRS[look.hair], 6)
+    cx, cy = 14, 76
+    if mouth > 0.08:
+        w, h = 34 + 8 * mouth, 8 + 34 * mouth
+        mouth_shape = path([(cx - w, cy - 4), (cx - w * 0.5, cy - 10), (cx + w * 0.5, cy - 10), (cx + w, cy - 4), (cx + w * 0.7, cy + h), (cx - w * 0.7, cy + h)])
+        c.drawPath(mouth_shape, paint(0xFF6B1F34))
+        c.save()
+        c.clipPath(mouth_shape, True)
+        oval(c, cx, cy + h + 4, w * 0.7, 16, 0xFFF0788C)
+        box(c, cx - w, cy - 14, 2 * w, 13, 0xFFFFFFFF)
+        c.restore()
+        c.drawPath(mouth_shape, paint(INK, 7))
+    elif emotion == "shocked":
+        oval(c, cx, cy + 12, 21, 29, 0xFF6B1F34, 7)
+    elif emotion == "happy":
+        smile = path([(cx - 48, cy - 12), (cx, cy - 2), (cx + 48, cy - 12), (cx + 30, cy + 34), (cx - 30, cy + 34)])
+        shape(c, smile, 0xFFFFFFFF, 7)
+    else:
+        bend = {"sad": -18, "crying": -24, "angry": -14, "scared": -10, "smug": 18}.get(emotion, 7)
+        tilt = -12 if emotion == "smug" else 0
+        c.drawPath(path([(cx - 36, cy + 4 - bend / 2), (cx, cy + 4 + bend), (cx + 38, cy + 4 - bend / 2 + tilt)], False), paint(INK, 8))
+    if emotion == "crying":
+        for side in (-1, 1):
+            for k in range(2):
+                fall = (t * 1.5 + k * 0.5 + side * 0.2) % 1
+                oval(c, 12 + side * 62, 30 + fall * 130, 9, 15, 0xFF6CC7FF, 4)
+    if emotion == "scared" or emotion == "shocked":
+        fall = (t * 0.8) % 1
+        oval(c, 118, -60 + fall * 60, 10, 17, 0xFF8AD4FF, 4)
+    if emotion == "angry":
+        k = 1 + 0.15 * math.sin(t * 12)
+        for a in range(0, 360, 90):
+            r = math.radians(a + 45)
+            c.drawLine(104 + 12 * k * math.cos(r), -112 + 12 * k * math.sin(r), 104 + 30 * k * math.cos(r), -112 + 30 * k * math.sin(r), paint(0xFFE5484D, 11))
+    if look.glasses:
+        for side in (-1, 1):
+            c.drawCircle(12 + side * 52, 2, 42, paint(0x30CFE8FF))
+            c.drawCircle(12 + side * 52, 2, 42, paint(INK, 7))
+        c.drawLine(2, 0, 22, 0, paint(INK, 7))
+
+
+def _prop(c: skia.Canvas, name: str, x: float, y: float, t: float) -> None:
+    c.save()
+    c.translate(x, y)
+    if name == "phone":
+        c.rotate(-12)
+        box(c, -24, -48, 48, 92, 0xFF2D3042, 10, 6)
+        box(c, -17, -38, 34, 66, 0xFF7FD4FF, 4)
+    elif name == "letter":
+        c.rotate(-5 + 2 * math.sin(t * 4))
+        box(c, -70, -50, 140, 100, 0xFFFFF8E7, 4, 6)
+        for i in range(4):
+            c.drawLine(-50, -26 + i * 18, 50 - i * 9, -26 + i * 18, paint(0xFF9AA0B5, 5))
+    elif name == "box":
+        box(c, -115, -65, 230, 150, 0xFFC98F55, 6, 7)
+        box(c, -115, -65, 230, 34, 0xFFDDA768, 6, 7)
+        shape(c, path([(-60, -65), (-75, -130), (-35, -135), (-25, -65)]), 0xFF35A56B, 6)
+        box(c, 20, -118, 62, 54, 0xFFFFFFFF, 4, 6)
+    elif name == "money":
+        for i in range(3):
+            c.save()
+            c.rotate(-16 + i * 16)
+            box(c, -58, -74, 116, 62, 0xFF58B368, 6, 6)
+            oval(c, 0, -43, 17, 17, 0xFFBDE8B5, 4)
+            c.restore()
+    elif name == "key":
+        oval(c, 0, -28, 22, 22, 0xFFFFC53D, 6)
+        oval(c, 0, -28, 8, 8, INK)
+        box(c, -7, -6, 14, 60, 0xFFFFC53D, 3, 5)
+        box(c, 5, 34, 18, 10, 0xFFFFC53D, 2, 5)
+    elif name == "flowers":
+        for dx, color in ((-34, "pink"), (0, "red"), (34, "yellow")):
+            c.drawLine(0, 50, dx, -46, paint(0xFF35A56B, 9))
+            oval(c, dx, -58, 25, 25, COLORS[color], 6)
+            oval(c, dx, -58, 8, 8, 0xFFFFFFFF)
+    elif name == "book":
+        box(c, -62, -56, 124, 110, 0xFF8E5BE8, 6, 7)
+        box(c, -40, -30, 80, 16, 0xFFFFE08A, 3)
+    c.restore()
+
+
+def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, arrive: float = 1.0) -> Point:
+    """Draw one character. Returns the middle of the head, for the camera."""
+    look, pose = actor.look, actor.pose
+    moving = arrive < 1
+    if moving:
+        pose = "walk"
+    size = 1.28 * look.size
+    x = actor.x * WIDTH
+    if moving:
+        start = -260 if actor.enters == "left" else WIDTH + 260
+        x = start + (x - start) * arrive
+    faces_left = actor.left if not moving else actor.enters == "right"
+    breath = math.sin(t * 2.3 + seed) * 4
+    jump = abs(math.sin(t * 8)) * (26 if pose == "cheer" else 9 if pose in ("walk", "run") else 0)
+    shake = math.sin(t * 46) * (4 if pose in ("angry", "shocked") or actor.emotion == "scared" else 0)
+    drop = 205 if pose == "sit" else 16 if pose in ("sad", "cry") else 0
+
+    oval(c, x, GROUND + 8, 165 * size, 26, 0x44000000)
+    c.save()
+    c.translate(x + shake, GROUND - jump)
+    c.scale(-size if faces_left else size, size)
+    pants = COLORS["black"] if look.suit else COLORS[look.pants]
+    hip = -235 + drop
+    stride = {"walk": 62 * math.sin(t * 8), "run": 100 * math.sin(t * 13)}.get(pose, 0)
+    for side in (-1, 1):
+        foot = side * 48 + stride * side
+        lift = max(0, math.cos(t * (13 if pose == "run" else 8)) * side) * (36 if stride else 0)
+        if pose == "sit":
+            limb(c, (side * 40, hip), (side * 46 + 95, hip + 8), (side * 46 + 105, -18), 62, pants)
+            foot = side * 46 + 112
+        else:
+            limb(c, (side * 40, hip), ((side * 40 + foot) / 2 + (18 if stride else 0), hip / 2), (foot, -22 - lift), 62, pants)
+        shape(c, path([(foot - 40, -32 - lift), (foot + 30, -36 - lift), (foot + 66, -10 - lift), (foot + 62, 6 - lift), (foot - 40, 6 - lift)]), 0xFF3A3648 if look.suit else 0xFFF4F4F8)
+
+    chest = (0, hip - 175 + breath)
+    shirt = COLORS[look.shirt]
+    sleeve = shirt
+    back, front = _hands(pose, t)
+    shoulder = 84
+    b0, f0 = (-shoulder, chest[1] - 42), (shoulder, chest[1] - 42)
+    b1, f1 = (back[0], chest[1] + back[1]), (front[0], chest[1] + front[1])
+    limb(c, b0, elbow(b0, b1, 250, 1 if back[1] > -60 else -1), b1, 46, shade(sleeve, -0.12))
+    oval(c, *b1, 31, 31, SKINS[look.skin], 7)
+
+    torso = path([(-96, chest[1] - 92), (-40, chest[1] - 106), (40, chest[1] - 106), (96, chest[1] - 92), (112, chest[1]), (100, hip + 34), (40, hip + 44), (-40, hip + 44), (-100, hip + 34), (-112, chest[1])])
+    shape(c, torso, shirt)
+    c.save()
+    c.clipPath(torso, True)
+    box(c, -130, chest[1] - 120, 62, 400, shade(shirt, -0.14))
+    if look.suit:
+        shape(c, path([(-36, chest[1] - 110), (0, chest[1] + 60), (36, chest[1] - 110)]), 0xFFFFFFFF, 6)
+        shape(c, path([(-13, chest[1] - 82), (13, chest[1] - 82), (17, chest[1] + 16), (0, chest[1] + 40), (-17, chest[1] + 16)]), 0xFFE5484D, 5)
+        for dy in (90, 140):
+            oval(c, 0, chest[1] + dy, 6, 6, INK)
+    c.restore()
+
+    head = (8 if pose != "sad" else 16, chest[1] - 232 + breath * 0.6 + (16 if pose in ("sad", "cry") else 0))
+    box(c, -27, chest[1] - 138, 54, 50, shade(SKINS[look.skin], -0.14), 12, 7)
+    c.save()
+    c.translate(*head)
+    c.rotate({"sad": 7, "cry": 9, "think": -6}.get(pose, 0) + 1.6 * math.sin(t * 1.7 + seed) + mouth * 2)
+    _hair_back(c, look, 6 * math.sin(t * 2.1))
+    for side in (-1, 1):
+        oval(c, side * 130, 12, 23, 30, shade(SKINS[look.skin], -0.08), 7)
+    skull = path([(-128, -70), (-134, 30), (-96, 112), (0, 142), (96, 112), (134, 30), (128, -70), (70, -146), (-70, -146)])
+    shape(c, skull, SKINS[look.skin])
+    _face(c, look, actor.emotion, t, mouth, seed)
+    _hair_front(c, look)
+    c.restore()
+
+    if actor.prop and pose != "phone":
+        _prop(c, actor.prop, (b1[0] + f1[0]) / 2 if pose == "hold" else f1[0], f1[1] - (10 if pose == "hold" else 34), t)
+    limb(c, f0, elbow(f0, f1, 250, -1 if front[1] > -60 else 1), f1, 46, sleeve)
+    if pose == "phone":
+        _prop(c, "phone", f1[0] + 6, f1[1] - 24, t)
+    oval(c, *f1, 31, 31, SKINS[look.skin], 7)
+    if pose == "point":
+        limb(c, f1, (f1[0] + 20, f1[1] - 2), (f1[0] + 46, f1[1] - 4), 15, SKINS[look.skin])
+    c.restore()
+    return x, GROUND - jump + head[1] * size
+
+
+# ---------------- Places ----------------
+
+def _window(c, x, y, w, h, night, t, city=False):
+    box(c, x - 16, y - 16, w + 32, h + 32, 0xFFF7F3EA, 10, 7)
+    c.save()
+    c.clipRect(skia.Rect.MakeXYWH(x, y, w, h))
+    fill(c, 0xFF141B45 if night else 0xFF7CCBFF, 0xFF33407F if night else 0xFFDDF3FF, y, y + h)
+    if night:
+        oval(c, x + w * 0.72, y + h * 0.26, 34, 34, 0xFFFFF3C4)
+        for i in range(9):
+            oval(c, x + (i * 67) % w, y + (i * 41) % (h * 0.6), 3, 3, 0xFFFFFFFF)
+    else:
+        for i in range(2):
+            cx = x + (i * w * 0.7 + t * 12) % (w + 160) - 80
+            for dx, r in ((-34, 24), (0, 34), (36, 24)):
+                oval(c, cx + dx, y + h * (0.25 + 0.2 * i), r * 1.3, r * 0.8, 0xFFFFFFFF)
+    if city:
+        for i in range(7):
+            tall = h * (0.3 + 0.09 * ((i * 5) % 6))
+            box(c, x + i * w / 7, y + h - tall, w / 7 - 6, tall, 0xFF27305E if night else 0xFF8FA9CC)
+            for k in range(int(tall / 44)):
+                box(c, x + i * w / 7 + 12, y + h - tall + 16 + k * 44, 14, 20, 0xFFFFE08A if (i + k) % 3 or not night else 0xFF3C4778)
+    c.restore()
+    c.drawRect(skia.Rect.MakeXYWH(x, y, w, h), paint(INK, 7))
+    c.drawLine(x + w / 2, y, x + w / 2, y + h, paint(0xFFF7F3EA, 14))
+
+
+def _room(c, wall, floor, night):
+    fill(c, shade(wall, -0.45 if night else 0.12), shade(wall, -0.3 if night else -0.02), 0, 1420)
+    fill(c, shade(floor, -0.4 if night else 0), shade(floor, -0.6 if night else -0.22), 1420, HEIGHT + 400)
+    box(c, -400, 1396, WIDTH + 800, 30, shade(wall, -0.55 if night else -0.28))
+
+
+def _picture(c, x, y, w, h, color):
+    box(c, x, y, w, h, 0xFF8A5A3C, 6, 7)
+    box(c, x + 16, y + 16, w - 32, h - 32, color)
+    oval(c, x + w * 0.62, y + h * 0.38, 18, 18, 0xFFFFF3C4)
+    shape(c, path([(x + 18, y + h - 18), (x + w * 0.4, y + h * 0.48), (x + w * 0.66, y + h - 30), (x + w - 18, y + h - 18)]), 0xFF35A56B, 0)
+
+
+def _tree(c, x, y, size, color, t):
+    box(c, x - 22 * size, y - 260 * size, 44 * size, 270 * size, 0xFF6B4028, 8, 7)
+    sway = 7 * math.sin(t * 1.1 + x)
+    for dx, dy, r in ((-90, -300, 110), (90, -310, 110), (0, -420, 140), (0, -290, 120)):
+        oval(c, x + dx * size + sway, y + dy * size, r * size, r * size * 0.92, color, 7)
+    for dx, dy, r in ((-80, -310, 96), (80, -320, 96), (0, -415, 124), (0, -300, 118)):
+        oval(c, x + dx * size + sway, y + dy * size, r * size, r * size * 0.9, color)
+
+
+_gray = [False]  # rain and snow hide the sun
+
+
+def _sky(c, night, t):
+    if _gray[0] and not night:
+        fill(c, 0xFF7F8FA8, 0xFFC3CBD8, 0, 1450)
+        for i in range(5):
+            x = (i * 300 + t * 22) % (WIDTH + 500) - 250
+            for dx, r in ((-96, 66), (0, 96), (100, 70)):
+                oval(c, x + dx, 210 + (i % 3) * 120, r * 1.3, r * 0.8, 0xFFDFE4EC)
+        return
+    fill(c, 0xFF10163A if night else 0xFF56B6F7, 0xFF3A3F7D if night else 0xFFD9F1FF, 0, 1450)
+    if night:
+        rng = random.Random(4)
+        for _ in range(60):
+            oval(c, rng.uniform(-100, WIDTH + 100), rng.uniform(0, 900), 3, 3, 0xFFFFFFFF)
+        glow(c, 820, 300, 260, 0xFFFFF3C4, 0.35)
+        oval(c, 820, 300, 82, 82, 0xFFFFF3C4)
+    else:
+        glow(c, 860, 260, 330, 0xFFFFF0A8, 0.8)
+        oval(c, 860, 260, 88, 88, 0xFFFFE066)
+        for i in range(3):
+            x = (i * 470 + t * 16) % (WIDTH + 500) - 250
+            for dx, r in ((-76, 52), (0, 78), (80, 54)):
+                oval(c, x + dx, 330 + i * 170, r * 1.3, r * 0.8, 0xFFFFFFFF)
+
+
+def office(c, night, t):
+    _room(c, 0xFFCFDDF2, 0xFF7C86A8, night)
+    _window(c, 110, 330, 520, 480, night, t, city=True)
+    _picture(c, 760, 400, 220, 180, 0xFF9ED8FF)
+    box(c, 745, 1010, 250, 400, 0xFF8A5A3C, 8, 7)
+    for i in range(3):
+        box(c, 765, 1030 + i * 124, 210, 104, 0xFF5E3B26)
+        for k in range(6):
+            box(c, 774 + k * 32, 1046 + i * 124, 25, 86, list(COLORS.values())[(k * 3 + i * 2) % 9], 2, 4)
+
+
+def desk(c):
+    box(c, -60, 1470, 430, 42, 0xFFB57A4A, 8, 7)
+    box(c, -20, 1510, 350, 250, 0xFF9A6239, 6, 7)
+    box(c, 70, 1330, 190, 126, 0xFF2D3042, 8, 7)
+    box(c, 84, 1343, 162, 98, 0xFF7FD4FF, 4)
+    box(c, 145, 1455, 40, 18, 0xFF2D3042)
+
+
+def living(c, night, t):
+    _room(c, 0xFFF7D9B9, 0xFFB57A4A, night)
+    _window(c, 120, 360, 400, 440, night, t)
+    _picture(c, 680, 430, 270, 210, 0xFFFFB3A7)
+    box(c, 50, 306, 540, 20, 0xFF8A5A3C, 10, 7)
+    for x in (62, 516):
+        box(c, x, 322, 66, 560, 0xFFE5735C, 10, 7)
+        for k in (22, 44):
+            c.drawLine(x + k, 334, x + k, 872, paint(0xFFC9553F, 5))
+    box(c, 560, 1090, 620, 220, 0xFF2F8F83, 60, 8)
+    box(c, 530, 1210, 700, 230, 0xFF38A89A, 50, 8)
+    if night:
+        glow(c, 900, 900, 420, 0xFFFFC76B, 0.5)
+
+
+def bedroom(c, night, t):
+    _room(c, 0xFFCDBDF0, 0xFF9A7BC0, night)
+    _window(c, 330, 330, 420, 440, night, t)
+    box(c, -80, 1000, 620, 320, 0xFF8A5A3C, 40, 8)
+    box(c, -100, 1200, 720, 250, 0xFF6C8CF5, 46, 8)
+    box(c, -40, 1130, 260, 120, 0xFFFFFFFF, 44, 7)
+    box(c, 850, 1190, 180, 230, 0xFF8A5A3C, 10, 7)
+    c.drawLine(940, 1190, 940, 1090, paint(INK, 14))
+    shape(c, path([(880, 1095), (910, 985), (970, 985), (1000, 1095)]), 0xFFFFD87A)
+    if night:
+        glow(c, 940, 1080, 420, 0xFFFFC76B, 0.55)
+
+
+def hallway(c, night, t):
+    _room(c, 0xFFB9C7C2, 0xFF77685E, night)
+    for x, w in ((60, 250), (770, 250)):
+        box(c, x, 680, w, 730, 0xFF6E4630, 6, 8)
+        box(c, x + 34, 730, w - 68, 270, 0xFF83563C, 4, 6)
+        box(c, x + 34, 1050, w - 68, 300, 0xFF83563C, 4, 6)
+        oval(c, x + w - 30, 1060, 14, 14, 0xFFFFC53D, 5)
+    _picture(c, 420, 560, 240, 200, 0xFF9ED8FF)
+    glow(c, 540, 260, 520, 0xFFFFD48A, 0.25 + 0.12 * (math.sin(t * 23) > 0.2) if night else 0.3)
+
+
+def street(c, night, t):
+    _sky(c, night, t)
+    rng = random.Random(9)
+    for i in range(6):
+        tall, x = 480 + rng.random() * 430, -60 + i * 205
+        color = [0xFFF2A07B, 0xFF8FB8DE, 0xFFF0CF7A, 0xFFB59ADF, 0xFF8ED1B2, 0xFFE58C9B][i]
+        box(c, x, 1400 - tall, 198, tall + 40, shade(color, -0.5) if night else color, 4, 7)
+        for row in range(int(tall / 120)):
+            for col in range(2):
+                lit = (row * 3 + col + i) % 3
+                box(c, x + 34 + col * 78, 1440 - tall + row * 120, 50, 66, (0xFFFFE08A if lit else 0xFF2C3158) if night else 0xFFE3F4FF, 4, 5)
+    fill(c, 0xFF3C4258 if night else 0xFFB9BFCC, 0xFF2D3247 if night else 0xFFA4ABBA, 1420, 1680)
+    fill(c, 0xFF23273A if night else 0xFF5B6072, 0xFF1B1E2E if night else 0xFF4A4F61, 1680, HEIGHT + 400)
+    for i in range(-1, 6):
+        box(c, i * 260 + 40, 1790, 140, 18, 0xFFF4F4F8, 6)
+    c.drawLine(70, 1430, 70, 860, paint(INK, 22))
+    c.drawLine(70, 865, 170, 865, paint(INK, 18))
+    oval(c, 178, 880, 42, 24, 0xFFFFE08A, 7)
+    if night:
+        glow(c, 178, 900, 420, 0xFFFFE08A, 0.5)
+
+
+def car(c, x, t, color=0xFFE5484D, smoke=False):
+    y = 1560
+    body = skia.Path()
+    body.moveTo(x - 330, y)
+    for a, b, d, e in ((-345, -120, -250, -128), (-190, -250, -60, -250), (130, -250, 190, -135), (335, -120, 340, 0)):
+        body.quadTo(x + a, y + b, x + d, y + e)
+    body.close()
+    shape(c, body, color, 9)
+    shape(c, path([(x - 205, y - 130), (x - 165, y - 222), (x - 28, y - 226), (x - 28, y - 130)]), 0xFFD5F0FF, 7)
+    shape(c, path([(x + 2, y - 130), (x + 2, y - 226), (x + 108, y - 222), (x + 158, y - 130)]), 0xFFD5F0FF, 7)
+    oval(c, x + 318, y - 62, 20, 24, 0xFFFFE08A, 6)
+    for dx in (-195, 195):
+        oval(c, x + dx, y + 8, 72, 72, 0xFF2D3042, 8)
+        oval(c, x + dx, y + 8, 30, 30, 0xFFC9CCD6, 6)
+    if smoke:
+        for i in range(6):
+            k = (t * 0.45 + i / 6) % 1
+            c.drawCircle(x + 270 + 40 * math.sin(i * 2 + t), y - 130 - k * 420, 30 + 75 * k, paint(0xFFE9EBF2, 0, 0.75 * (1 - k)))
+
+
+def house(c, night, t):
+    _sky(c, night, t)
+    fill(c, 0xFF1F4A3A if night else 0xFF7FCB6B, 0xFF16352B if night else 0xFF56A84A, 1400, HEIGHT + 400)
+    dim = -0.45 if night else 0
+    box(c, 190, 820, 700, 600, shade(0xFFFFE3B8, dim), 4, 9)
+    roof = skia.Path()
+    roof.moveTo(120, 830)
+    roof.lineTo(540, 470)
+    roof.lineTo(960, 830)
+    roof.close()
+    shape(c, roof, shade(0xFFC9502C, dim), 9)
+    box(c, 460, 1090, 170, 330, shade(0xFF8A5A3C, dim), 6, 8)
+    oval(c, 600, 1260, 11, 11, 0xFFFFC53D, 5)
+    for x in (255, 690):
+        box(c, x, 940, 140, 150, 0xFFFFE08A if night else 0xFFBFE8FF, 4, 8)
+        c.drawLine(x + 70, 940, x + 70, 1090, paint(INK, 7))
+        c.drawLine(x, 1015, x + 140, 1015, paint(INK, 7))
+        if night:
+            glow(c, x + 70, 1015, 210, 0xFFFFE08A, 0.45)
+    _tree(c, 30, 1440, 1.0, shade(0xFF4FA85B, dim), t)
+    _tree(c, 1060, 1450, 1.1, shade(0xFF5DB86A, dim), t)
+
+
+def forest(c, night, t):
+    _sky(c, night, t)
+    dim = -0.55 if night else 0
+    fill(c, shade(0xFF6FB35E, dim), shade(0xFF3F7D43, dim), 1360, HEIGHT + 400)
+    for i, x in enumerate((120, 420, 700, 980)):
+        _tree(c, x, 1390, 0.95, shade(0xFF3F8A57, dim - 0.1 if night else 0), t)
+    for x in (-20, 300, 830, 1110):
+        _tree(c, x, 1500, 1.45, shade(0xFF57A566, dim), t)
+
+
+def court(c, night, t):
+    _room(c, 0xFFE8D6B8, 0xFF8A5A3C, night)
+    for x in (70, 330, 690, 950):
+        box(c, x, 300, 70, 1110, 0xFFF4EBDC, 8, 7)
+    box(c, 250, 980, 580, 440, 0xFF7A4A2C, 10, 9)
+    box(c, 220, 950, 640, 56, 0xFF94603C, 10, 8)
+    oval(c, 540, 1180, 84, 84, 0xFFFFC53D, 8)
+    c.drawLine(540, 1126, 540, 1230, paint(INK, 9))
+    c.drawLine(492, 1150, 588, 1150, paint(INK, 9))
+
+
+def kitchen(c, night, t):
+    _room(c, 0xFFBFE6DA, 0xFFE0C9A6, night)
+    _window(c, 380, 420, 330, 320, night, t)
+    box(c, 50, 380, 250, 300, 0xFFF7F3EA, 8, 7)
+    box(c, 790, 380, 250, 300, 0xFFF7F3EA, 8, 7)
+    box(c, -60, 1090, 1200, 46, 0xFF8A5A3C, 6, 7)
+    box(c, -40, 1134, 1160, 290, 0xFFF7F3EA, 4, 7)
+    for x in (150, 440, 730):
+        box(c, x, 1170, 220, 210, 0xFFEADFCB, 6, 6)
+    oval(c, 200, 1050, 66, 42, 0xFFE5484D, 7)
+    c.drawLine(140, 1030, 90, 1020, paint(INK, 14))
+
+
+PLACES = {
+    "office": office, "living room": living, "bedroom": bedroom, "hallway": hallway, "street": street, "house": house,
+    "forest": forest, "court": court, "kitchen": kitchen,
+}
+
+
+def draw_scene(c: skia.Canvas, scene: Scene, t: float, length: float, mouth: float) -> None:
+    ease = 0.5 - 0.5 * math.cos(math.pi * min(1, t / max(0.1, length)))
+    zoom, focus = 1.0 + 0.055 * ease, (WIDTH / 2, 1130.0)
+    if 0 <= scene.close < len(scene.actors):
+        actor = scene.actors[scene.close]
+        zoom, focus = 1.42 + 0.1 * ease, (WIDTH / 2 + (actor.x * WIDTH - WIDTH / 2) * 0.82, 1010.0)
+    punch = max(0.0, 1 - t / 0.22)  # every cut lands with a tiny push
+    zoom *= 1 + 0.045 * punch * punch
+    c.save()
+    c.translate(WIDTH / 2, 1080)
+    c.scale(zoom, zoom)
+    c.translate(-focus[0], -focus[1])
+    _gray[0] = bool(scene.weather)
+    PLACES[scene.place](c, scene.night, t)
+    if scene.car:
+        car(c, WIDTH / 2, t, smoke=scene.car == "broken")
+    for i, actor in enumerate(scene.actors):
+        arrive = min(1.0, t / min(1.5, length * 0.6)) if actor.enters else 1.0
+        draw_actor(c, actor, t, mouth if actor.talking else 0.0, i + 1, arrive)
+    if scene.place == "office":
+        desk(c)
+    c.restore()
+    if scene.weather == "rain":
+        rng = random.Random(2)
+        for _ in range(110):
+            x, y = rng.uniform(0, WIDTH + 200), (rng.uniform(0, HEIGHT) + t * 2100) % (HEIGHT + 80) - 40
+            c.drawLine(x, y, x - 13, y + 52, paint(0xFFCFE8FF, 4, 0.55))
+    elif scene.weather == "snow":
+        rng = random.Random(3)
+        for i in range(90):
+            x, y = rng.uniform(0, WIDTH) + 24 * math.sin(t * 1.4 + i), (rng.uniform(0, HEIGHT) + t * 170) % HEIGHT
+            oval(c, x, y, 6, 6, 0xDDFFFFFF)
+    if scene.night:
+        c.drawRect(skia.Rect.MakeWH(WIDTH, HEIGHT), paint(0xFF1A1F55, 0, 0.16))
+    c.drawImageRect(_edge_image(), skia.Rect.MakeWH(WIDTH, HEIGHT), SMOOTH)

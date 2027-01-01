@@ -47,7 +47,7 @@ def missing_setup(channel: Channel) -> List[str]:
     missing = []
     if not settings.GEMINI_API_KEY:
         missing.append("GEMINI_API_KEY")
-    if channel.content_mode == "stories" and not settings.PIXABAY_API_KEY:
+    if channel.content_mode == "stories" and channel.story_types != ["animated"] and not settings.PIXABAY_API_KEY:
         missing.append("PIXABAY_API_KEY")
     only_topic = channel.content_mode == "stories" and channel.story_types == ["topic"]
     if (channel.content_mode == "clips" or only_topic) and not (channel.topic or "").strip():
@@ -211,12 +211,13 @@ class Autopilot:
         path = Path(settings.EXPORT_DIR).resolve() / f"{name}.mp4"
         path.parent.mkdir(parents=True, exist_ok=True)
         length = await stories.make_story_video(story, channel.voice or "", path, library)
-        if story.kind == "topic":
+        if story.kind in ("topic", "animated"):
             await audit.check(path)
         source = await cls._add_source(
             db, name, story.title, story.description, STORY, "https://pixabay.com", length,
             {"channel_id": channel.id, "topic": story.topic, "kind": story.kind, "hashtags": story.hashtags},
-            attribution=story.credit or None, license_note="Original AI-written script and voice; Pixabay Content License footage.",
+            attribution=story.credit or None, license_note="Original AI-written script and voice; "
+            + ("drawn by VANTYX." if story.scenes else "Pixabay Content License footage."),
         )
         return await cls._queue_whole(db, channel, source, story.title, length, path)
 

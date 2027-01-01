@@ -116,6 +116,12 @@ for. From then on every new video on that channel shows moments from the library
 is added to its description. Only add videos you recorded, or whose creator allows reuse in writing. The library holds
 6 GB. Several videos give more variety.
 
+## 13. Animated stories
+
+Choose **Automatic original videos** with **Animated stories with a twist**. Gemini writes the story and directs every scene;
+VANTYX draws it with its own fixed cast (`cartoon.py`), places and movements (`toon.py`). Nothing comes from other videos or
+paid picture AI, so there is nothing to credit.
+
 ## Good to know
 
 - **News** uses only headlines and Wikipedia text, and skips deaths, crime, politics and health. AI can still get things wrong, so look at your channel now and then.

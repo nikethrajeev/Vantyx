@@ -60,6 +60,7 @@ const CONTENT: Record<ContentMode, string> = {
   stories: 'Automatic original videos',
 };
 const STORIES: Record<StoryType, string> = {
+  animated: 'Animated stories with a twist',
   news: 'Viral news and trends',
   drama: 'Drama',
   horror: 'Horror and mystery',
