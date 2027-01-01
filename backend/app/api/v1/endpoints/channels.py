@@ -294,7 +294,7 @@ async def finish_recording(source_id: int, db: AsyncSession = Depends(get_db)):
 async def update_channel(channel_id: int, data: ChannelUpdate, db: AsyncSession = Depends(get_db)):
     channel = await _get(db, channel_id)
     for field, value in data.model_dump(exclude_unset=True).items():
-        if value is not None or field == "hashtags":
+        if value is not None or field in ("hashtags", "copy_from"):
             setattr(channel, field, value)
     await db.commit()
     await db.refresh(channel)

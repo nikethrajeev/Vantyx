@@ -32,6 +32,7 @@ class ChannelCreate(BaseModel):
     topic: Optional[str] = Field(None, max_length=300)
     story_types: List[StoryType] = []
     voice: Optional[str] = Field(None, max_length=32)
+    copy_from: Optional[int] = None
 
     _slots = field_validator("slots")(_clean_slots)
 
@@ -47,6 +48,7 @@ class ChannelUpdate(BaseModel):
     topic: Optional[str] = Field(None, max_length=300)
     story_types: Optional[List[StoryType]] = None
     voice: Optional[str] = Field(None, max_length=32)
+    copy_from: Optional[int] = None
 
     @field_validator("slots")
     @classmethod
@@ -72,6 +74,7 @@ class ChannelResponse(BaseModel):
     topic: Optional[str] = None
     story_types: Optional[List[str]] = None
     voice: Optional[str] = None
+    copy_from: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)
 

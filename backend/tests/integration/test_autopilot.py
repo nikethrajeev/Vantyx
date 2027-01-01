@@ -652,3 +652,18 @@ async def test_two_games_in_the_library_are_compared_every_second_video(async_db
     assert compared == [["GTA 5", "GTA 6"]] * 2 and fake_stories == ["topic"] * 2
     texts = [s.description for s, _ in await ChannelService.queue(db) if s.title.startswith("Cops")]
     assert texts == ["Who wins?\n\nBy Dope\n\n#gta6 #Shorts"] * 2
+
+
+async def test_every_video_is_also_posted_on_the_copying_channel(async_db_session, fake_stories):
+    db = async_db_session
+    first = await add_channel(db, name="Main", slots=["12:00"], hashtags="#mine")
+    copy = {"platform": "instagram", "content_mode": "manual", "copy_from": first.id, "slots": ["12:00"]}
+    await add_channel(db, name="Insta", hashtags="#reels", **copy)
+    await add_channel(db, name="Paused", is_active=False, **copy)
+    run = await Autopilot.run(db)
+    queue = await ChannelService.queue(db)
+    assert sorted({c.name for _, c in queue}) == ["Insta", "Main"] and len(queue) == run.videos_made * 2
+    both = [(s, c) for s, c in queue if s.render_job_id == queue[0][0].render_job_id]
+    assert len({s.scheduled_time for s, _ in both}) == 1 and {s.status for s, _ in both} == {"scheduled"}
+    texts = {c.name: s.description for s, c in both}
+    assert texts["Insta"].endswith("#reels #storytime") and texts["Main"].endswith("#mine #storytime #Shorts")

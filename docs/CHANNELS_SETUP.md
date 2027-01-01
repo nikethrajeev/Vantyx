@@ -68,6 +68,9 @@ Google allows 100 uploads a day, shared by all your YouTube channels.
    `https://vantyx-xni7.onrender.com/api/v1/channels/instagram/callback`
 4. Add `INSTAGRAM_APP_ID` and `INSTAGRAM_APP_SECRET` in Render and as GitHub secrets.
 
+To post the same videos as a YouTube channel, set the Instagram channel to **Only videos I add** and choose the YouTube
+channel under **Also post every video from**.
+
 ## 7. Add channels and go live
 
 1. Open VANTYX > **Channels** > **Add channel**. Choose *Automatic AI stories* or *Automatic clips*, then press **Connect**.

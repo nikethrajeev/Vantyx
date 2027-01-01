@@ -270,7 +270,7 @@ class Autopilot:
         db.add(clip)
         await db.flush()
         job = await cls._save_video(db, clip, path)
-        await ChannelService.schedule_render(db, job, [channel.id])
+        await ChannelService.schedule_render(db, job, await ChannelService.with_copies(db, channel.id))
         return 1
 
     @staticmethod
@@ -367,7 +367,7 @@ class Autopilot:
                     job = await ProductionService.execute_render(db, clip.id, RenderSettingsInput(
                         resolution="1080x1920", preset="fast", crf=20, hook_text=moment.hook,
                     ))
-                    await ChannelService.schedule_render(db, job, [channel.id])
+                    await ChannelService.schedule_render(db, job, await ChannelService.with_copies(db, channel.id))
                     made += 1
                 except Exception as exc:
                     last_error = exc

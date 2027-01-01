@@ -253,7 +253,7 @@ async def _make_comparison(
     await db.flush()
     await audit.check(target)
     job = await Autopilot._save_video(db, clip, target)
-    await ChannelService.schedule_render(db, job, [channel.id])
+    await ChannelService.schedule_render(db, job, await ChannelService.with_copies(db, channel.id))
     return 1
 
 

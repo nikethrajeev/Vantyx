@@ -173,6 +173,7 @@ async def init_db() -> None:
             ("channels", "content_mode", "VARCHAR(16) DEFAULT 'manual' NOT NULL"),
             ("channels", "topic", "VARCHAR(300)"),
             ("channels", "story_types", "JSON"),
+            ("channels", "copy_from", "INTEGER"),
             ("channels", "voice", "VARCHAR(32)"),
         ]
         for table, col_name, col_def in channel_cols:

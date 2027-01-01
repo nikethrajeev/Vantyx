@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import List, Optional
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
@@ -30,6 +30,7 @@ class Channel(Base, TimestampMixin):
     topic: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     story_types: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)  # news | drama | horror | facts
     voice: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    copy_from: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # also post what this channel gets
 
     # Filled in when the channel is connected
     external_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)

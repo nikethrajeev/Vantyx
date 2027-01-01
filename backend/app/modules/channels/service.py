@@ -191,7 +191,11 @@ class ChannelService:
         ).strip()
         tags = [f"#{t}" for t in re.findall(r"[^\s,#]+", channel.hashtags or "")]
         known = {t.lower() for t in tags}
-        tags += [f"#{t}" for t in extra_tags if t and f"#{t.lower()}" not in known]
+        for tag in extra_tags:
+            own_word = channel.platform == "youtube" or str(tag).lower() != "shorts"
+            if tag and own_word and f"#{tag.lower()}" not in known:
+                known.add(f"#{tag.lower()}")
+                tags.append(f"#{tag}")
         if channel.platform == "youtube" and "#shorts" not in {t.lower() for t in tags}:
             tags.append("#Shorts")
         title = re.sub(r"\s*#shorts\b", "", base_title, flags=re.IGNORECASE).strip()
@@ -200,6 +204,14 @@ class ChannelService:
             "description": f"{body}\n\n{' '.join(tags)}".strip(),
             "tags": ", ".join(t[1:] for t in tags)[:500],
         }
+
+    @staticmethod
+    async def with_copies(db: AsyncSession, channel_id: int) -> List[int]:
+        """The channel itself, and every active channel that reposts its videos."""
+        rows = await db.execute(
+            select(Channel.id).where(Channel.copy_from == channel_id, Channel.is_active.is_(True)).order_by(Channel.id)
+        )
+        return [channel_id, *(i for i in rows.scalars() if i != channel_id)]
 
     @classmethod
     async def schedule_render(

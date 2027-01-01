@@ -15,6 +15,7 @@ export interface ChannelSettings {
   topic: string | null;
   story_types: StoryType[] | null;
   voice: string | null;
+  copy_from?: number | null;
 }
 
 export interface AutopilotStatus {

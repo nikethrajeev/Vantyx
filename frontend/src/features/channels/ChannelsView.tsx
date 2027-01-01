@@ -89,10 +89,11 @@ function formatTime(iso: string): string {
 
 const ChannelForm: React.FC<{
   channel?: Channel;
+  others: Channel[];
   voices: Record<string, string>;
   onSave: (settings: ChannelSettings, platform: Platform) => Promise<void>;
   onCancel: () => void;
-}> = ({ channel, voices, onSave, onCancel }) => {
+}> = ({ channel, others, voices, onSave, onCancel }) => {
   const [platform, setPlatform] = useState<Platform>(channel?.platform ?? 'youtube');
   const [form, setForm] = useState<ChannelSettings>(channel ?? EMPTY);
   const [slots, setSlots] = useState(form.slots.join(', '));
@@ -102,7 +103,7 @@ const ChannelForm: React.FC<{
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    const { name, hashtags, auto_approve, visibility, content_mode, topic, story_types, voice } = form;
+    const { name, hashtags, auto_approve, visibility, content_mode, topic, story_types, voice, copy_from } = form;
     onSave(
       {
         name: name.trim(),
@@ -113,6 +114,7 @@ const ChannelForm: React.FC<{
         topic: topic?.trim() || null,
         story_types: story_types ?? [],
         voice,
+        copy_from: content_mode === 'manual' ? (copy_from ?? null) : null,
         slots: slots.split(/[\s,]+/).filter(Boolean).map((s) => s.padStart(5, '0')),
       },
       platform
@@ -175,6 +177,19 @@ const ChannelForm: React.FC<{
           {Object.entries(CONTENT).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
+      {form.content_mode === 'manual' && others.length > 0 && (
+        <label>
+          Also post every video from
+          <select
+            value={form.copy_from ?? ''}
+            onChange={(e) => set({ copy_from: e.target.value ? Number(e.target.value) : null, auto_approve: !!e.target.value })}
+            className={INPUT}
+          >
+            <option value="">No other channel</option>
+            {others.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </label>
+      )}
       {form.content_mode !== 'manual' && (
         <label>
           {needsTopic ? 'Topics, separated by commas' : 'Topic (optional)'}
@@ -408,6 +423,7 @@ export const ChannelsView: React.FC = () => {
         </div>
         {editing === 'new' && (
           <ChannelForm
+            others={channels}
             voices={autopilot?.voices ?? {}}
             onCancel={() => setEditing(null)}
             onSave={(settings, platform) =>
@@ -429,6 +445,7 @@ export const ChannelsView: React.FC = () => {
               <li key={c.id} className="md:col-span-2">
                 <ChannelForm
                   channel={c}
+                  others={channels.filter((o) => o.id !== c.id)}
                   voices={autopilot?.voices ?? {}}
                   onCancel={() => setEditing(null)}
                   onSave={(settings) =>
@@ -452,7 +469,11 @@ export const ChannelsView: React.FC = () => {
                 <p className="text-xs text-vantyx-textSecondary">
                   {c.slots.join(', ')} · {c.auto_approve ? 'Posts by itself' : 'Asks you first'}
                 </p>
-                <p className="text-xs text-vantyx-textSecondary">{CONTENT[c.content_mode]}</p>
+                <p className="text-xs text-vantyx-textSecondary">
+                  {c.content_mode === 'manual' && c.copy_from
+                    ? `Posts every video from ${channels.find((o) => o.id === c.copy_from)?.name ?? 'another channel'}`
+                    : CONTENT[c.content_mode]}
+                </p>
                 {c.is_mock && (
                   <p className="text-xs text-vantyx-textSecondary">Practice mode: nothing is really posted.</p>
                 )}

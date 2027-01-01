@@ -163,6 +163,25 @@ describe('ChannelsView', () => {
     expect(calls[0]).toMatchObject({ content_mode: 'stories', story_types: ['topic'], topic: 'black holes', auto_approve: true });
   });
 
+  it('lets Instagram repost everything from another channel', async () => {
+    const calls: any[] = [];
+    global.fetch = vi.fn((url: any, init?: any) => {
+      if (init?.method) calls.push(JSON.parse(init.body));
+      return url.endsWith('/autopilot') ? json(autopilot) : url.endsWith('/channels') ? json(init?.method ? channel : [channel, { ...channel, id: 2, name: 'Copy', content_mode: 'manual', copy_from: 1 }]) : json([]);
+    }) as any;
+    render(<ChannelsView />);
+    expect(await screen.findByText('Posts every video from Clips IG')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Add channel'));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New IG' } });
+    fireEvent.change(screen.getByLabelText('Platform'), { target: { value: 'instagram' } });
+    fireEvent.change(screen.getByLabelText('What to post'), { target: { value: 'manual' } });
+    const source = screen.getByLabelText('Also post every video from');
+    fireEvent.change(source, { target: { value: '1' } });
+    fireEvent.submit(source.closest('form')!);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ platform: 'instagram', content_mode: 'manual', copy_from: 1, auto_approve: true });
+  });
+
   it('never deletes a channel on the first press', async () => {
     const calls: string[] = [];
     global.fetch = vi.fn((url: any, init?: any) => {
