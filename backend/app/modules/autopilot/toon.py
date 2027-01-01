@@ -19,7 +19,7 @@ COLORS = {
     "red": 0xFFE5484D, "blue": 0xFF3E7BFA, "green": 0xFF35A56B, "yellow": 0xFFFFC53D, "purple": 0xFF8E5BE8, "pink": 0xFFF277A8,
     "orange": 0xFFFF8A3D, "teal": 0xFF1FB5AD, "white": 0xFFF4F4F8, "black": 0xFF3A3648, "gray": 0xFF8A8FA3, "brown": 0xFF8A5A3C,
 }
-HAIR_STYLES = ("short", "long", "bun", "curly", "spiky", "bald", "ponytail")
+HAIR_STYLES = ("short", "long", "bun", "curly", "spiky", "bald", "ponytail", "fluffy")
 POSES = ("idle", "talk", "point", "cry", "angry", "shocked", "phone", "hold", "walk", "sit", "wave", "think", "cheer", "sad", "run")
 EMOTIONS = ("neutral", "happy", "sad", "angry", "shocked", "scared", "smug", "crying")
 
@@ -201,7 +201,11 @@ def _hands(pose: str, t: float) -> Tuple[Point, Point]:
 def _hair_back(c: skia.Canvas, look: Look, sway: float) -> None:
     color = HAIRS[look.hair]
     if look.hair_style == "long":
-        shape(c, path([(-150, -60), (-165, 90), (-150 + sway, 235), (-60, 215), (60, 215), (150 + sway, 235), (165, 90), (150, -60), (80, -165), (-80, -165)]), shade(color, -0.12))
+        back = [(-136, -70), (-158, 60), (-176 + sway, 190), (-150 + sway, 300), (-96 + sway, 268), (96 + sway, 268),
+                (150 + sway, 300), (176 + sway, 190), (158, 60), (136, -70), (80, -160), (-80, -160)]
+        shape(c, path(back), shade(color, 0.05))
+        for x in (-140, -118, 118, 140):  # strands
+            c.drawPath(path([(x * 0.94, 40), (x * 1.02 + sway, 150), (x + sway, 245)], False), paint(shade(color, 0.3), 6, 0.6))
     elif look.hair_style == "ponytail":
         shape(c, path([(-95, -90), (-205, -70), (-225 + sway * 2, 70), (-190 + sway * 2, 165), (-150 + sway, 60), (-105, 0)]), shade(color, -0.12))
     elif look.hair_style == "bun":
@@ -217,6 +221,17 @@ def _hair_front(c: skia.Canvas, look: Look) -> None:
     if style == "bald":
         for side in (-1, 1):
             shape(c, path([(side * 118, -48), (side * 140, -20), (side * 132, 30), (side * 112, 12)]), color, 6)
+        return
+    if style == "fluffy":  # an old man's hair: thin on top, wild at the sides
+        for side in (-1, 1):
+            for x, y, size in ((122, -6, 30), (142, -44, 36), (134, -88, 38), (104, -124, 36)):
+                oval(c, side * x, y, size, size * 0.92, color, 6)
+            for x, y, size in ((126, -28, 28), (132, -66, 30), (114, -106, 28)):
+                oval(c, side * x, y, size, size * 0.9, color)
+        for x, lean in ((-44, -26), (-4, 8), (38, 30)):
+            lock = path([(x, -132), (x + lean * 0.4, -176), (x + lean, -198)], False)
+            c.drawPath(lock, paint(INK, 20))
+            c.drawPath(lock, paint(color, 9))
         return
     if style == "spiky":
         p = skia.Path()
@@ -268,7 +283,14 @@ def _face(c: skia.Canvas, look: Look, emotion: str, t: float, mouth: float, seed
         for x in (-62, 88):
             oval(c, x, 46, 23, 13, 0x55FF5A6E)
     if look.beard:
-        shape(c, path([(-112, 28), (-100, 112), (0, 158), (104, 112), (116, 28), (72, 58), (12, 52), (-60, 58)]), HAIRS[look.hair], 6)
+        color, dark = HAIRS[look.hair], shade(HAIRS[look.hair], -0.16)
+        # Curls along the jaw, longest at the chin, so it cannot be mistaken for a mask
+        curls = ((-116, 44, 30), (-104, 86, 34), (-76, 124, 38), (-36, 152, 42), (14, 166, 46), (64, 150, 42), (100, 118, 36), (118, 78, 32), (122, 40, 27))
+        for x, y, size in curls:
+            oval(c, x, y, size, size, color, 7)
+        c.drawPath(path([(-112, 46), (-94, 104), (-40, 150), (14, 160), (66, 148), (106, 102), (118, 44), (84, 92), (14, 122), (-60, 96)]), paint(color))
+        for x, y, bend in ((-70, 112, -14), (-26, 140, -8), (16, 150, 0), (56, 138, 8), (92, 106, 14)):
+            c.drawPath(path([(x, y - 14), (x + bend, y + 4), (x + bend * 0.6, y + 22)], False), paint(dark, 6))
     cx, cy = 14, 76
     if mouth > 0.08:
         w, h = 34 + 8 * mouth, 8 + 34 * mouth
@@ -289,6 +311,9 @@ def _face(c: skia.Canvas, look: Look, emotion: str, t: float, mouth: float, seed
         bend = {"sad": -18, "crying": -24, "angry": -14, "scared": -10, "smug": 18}.get(emotion, 7)
         tilt = -12 if emotion == "smug" else 0
         c.drawPath(path([(cx - 36, cy + 4 - bend / 2), (cx, cy + 4 + bend), (cx + 38, cy + 4 - bend / 2 + tilt)], False), paint(INK, 8))
+    if look.beard:
+        for side in (-1, 1):
+            shape(c, path([(cx, cy - 32), (cx + side * 34, cy - 36), (cx + side * 66, cy - 8), (cx + side * 30, cy - 12), (cx, cy - 16)]), HAIRS[look.hair], 6)
     if emotion == "crying":
         for side in (-1, 1):
             for k in range(2):
@@ -301,7 +326,7 @@ def _face(c: skia.Canvas, look: Look, emotion: str, t: float, mouth: float, seed
         k = 1 + 0.15 * math.sin(t * 12)
         for a in range(0, 360, 90):
             r = math.radians(a + 45)
-            c.drawLine(104 + 12 * k * math.cos(r), -112 + 12 * k * math.sin(r), 104 + 30 * k * math.cos(r), -112 + 30 * k * math.sin(r), paint(0xFFE5484D, 11))
+            c.drawLine(168 + 12 * k * math.cos(r), -150 + 12 * k * math.sin(r), 168 + 30 * k * math.cos(r), -150 + 30 * k * math.sin(r), paint(0xFFE5484D, 11))
     if look.glasses:
         for side in (-1, 1):
             c.drawCircle(12 + side * 52, 2, 42, paint(0x30CFE8FF))
@@ -390,6 +415,14 @@ def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, 
     shoulder = 84
     b0, f0 = (-shoulder, chest[1] - 42), (shoulder, chest[1] - 42)
     b1, f1 = (back[0], chest[1] + back[1]), (front[0], chest[1] + front[1])
+    head = (8 if pose != "sad" else 16, chest[1] - 232 + breath * 0.6 + (16 if pose in ("sad", "cry") else 0))
+    tilt = {"sad": 7, "cry": 9, "think": -6}.get(pose, 0) + 1.6 * math.sin(t * 1.7 + seed) + mouth * 2
+    if look.hair_style == "long":  # behind the shoulders, so the neck stays visible
+        c.save()
+        c.translate(*head)
+        c.rotate(tilt * 0.5)
+        _hair_back(c, look, 6 * math.sin(t * 2.1))
+        c.restore()
     limb(c, b0, elbow(b0, b1, 250, 1 if back[1] > -60 else -1), b1, 46, shade(sleeve, -0.12))
     oval(c, *b1, 31, 31, SKINS[look.skin], 7)
 
@@ -405,12 +438,12 @@ def draw_actor(c: skia.Canvas, actor: Actor, t: float, mouth: float, seed: int, 
             oval(c, 0, chest[1] + dy, 6, 6, INK)
     c.restore()
 
-    head = (8 if pose != "sad" else 16, chest[1] - 232 + breath * 0.6 + (16 if pose in ("sad", "cry") else 0))
     box(c, -27, chest[1] - 138, 54, 50, shade(SKINS[look.skin], -0.14), 12, 7)
     c.save()
     c.translate(*head)
-    c.rotate({"sad": 7, "cry": 9, "think": -6}.get(pose, 0) + 1.6 * math.sin(t * 1.7 + seed) + mouth * 2)
-    _hair_back(c, look, 6 * math.sin(t * 2.1))
+    c.rotate(tilt)
+    if look.hair_style != "long":
+        _hair_back(c, look, 6 * math.sin(t * 2.1))
     for side in (-1, 1):
         oval(c, side * 130, 12, 23, 30, shade(SKINS[look.skin], -0.08), 7)
     skull = path([(-128, -70), (-134, 30), (-96, 112), (0, 142), (96, 112), (134, 30), (128, -70), (70, -146), (-70, -146)])

@@ -16,7 +16,7 @@ from app.modules.autopilot.toon import Actor, Look, Scene
 CAST: Dict[str, tuple] = {
     "Leo": ("the young man who usually tells the story", Look("tan", "black", "spiky", "blue", "gray")),
     "Mr. Grump": ("a bald, angry man in a suit: boss, landlord, rich man or lawyer", Look("light", "brown", "bald", "gray", "black", glasses=True, suit=True)),
-    "Grandpa Joe": ("a kind old man with a white beard", Look("light", "white", "short", "green", "brown", beard=True)),
+    "Grandpa Joe": ("a kind old man with a white beard", Look("light", "white", "fluffy", "green", "brown", beard=True)),
     "Maya": ("a young woman: sister, wife, friend or colleague", Look("brown", "black", "long", "pink", "blue", lashes=True, size=0.95)),
     "Mom": ("a middle-aged woman: mother, aunt or neighbour", Look("tan", "brown", "bun", "purple", "gray", lashes=True, size=0.96)),
     "Rex": ("a smug young man: rival, bad brother or fake friend", Look("light", "red", "curly", "orange", "blue")),
