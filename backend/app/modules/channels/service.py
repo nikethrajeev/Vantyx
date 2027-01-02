@@ -18,6 +18,7 @@ from app.db.models.distribution import PublishSchedule, UploadJob, YouTubeAccoun
 from app.db.models.production import RenderJob
 from app.db.models.source import VideoSource
 from app.modules.channels.publishers import (
+    DailyLimitError,
     InstagramClient,
     PublishError,
     PublishResult,
@@ -39,6 +40,7 @@ UPLOAD_AHEAD = timedelta(hours=96)  # more than AUTOPILOT_HOURS_AHEAD, so finish
 MIN_LEAD = timedelta(minutes=20)
 STATE_TTL_SECONDS = 900
 STUCK_AFTER = timedelta(minutes=30)
+LIMIT_REST = timedelta(hours=3)  # after YouTube's daily limit, a channel tries again this often
 INSTAGRAM_REFRESH_BEFORE = timedelta(days=20)
 SEARCH_DAYS = 60
 AUTOMATIC = ("ai_story", "reusable_clip")
@@ -325,11 +327,16 @@ class ChannelService:
         Free schedulers run late, sometimes by hours. YouTube publishes on time by itself once it has the video.
         """
         now = datetime.now(timezone.utc)
+        resting = select(PublishSchedule.channel_id).where(
+            PublishSchedule.channel_id.is_not(None), PublishSchedule.status == "scheduled",
+            PublishSchedule.error_message.is_not(None), PublishSchedule.updated_at > now - LIMIT_REST,
+        )
         rows = await db.execute(
             select(PublishSchedule)
             .outerjoin(Channel, Channel.id == PublishSchedule.channel_id)
             .where(
                 PublishSchedule.status == "scheduled",
+                or_(PublishSchedule.channel_id.is_(None), PublishSchedule.channel_id.not_in(resting)),
                 or_(
                     PublishSchedule.scheduled_time <= now,
                     and_(
@@ -441,6 +448,12 @@ class ChannelService:
             schedule.status = UPLOADED if early else "published"
             schedule.error_message = None
             upload.status = "verified"
+        except DailyLimitError as exc:  # keep the video waiting, and never for a time that has passed
+            logger.warning(f"[Channels] {channel.name}: {exc}")
+            schedule.status, schedule.error_message = "scheduled", str(exc)
+            if _utc(schedule.scheduled_time) <= datetime.now(timezone.utc) + MIN_LEAD:
+                schedule.scheduled_time, schedule.slot_name = await cls._next_slot(db, channel)
+            upload.status, upload.error_detail = "failed", str(exc)
         except Exception as exc:
             logger.error(f"[Channels] Publishing #{schedule.id} failed: {type(exc).__name__}")
             schedule.status = "failed"

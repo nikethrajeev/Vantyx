@@ -478,10 +478,15 @@ async def _publish_due(db: AsyncSession) -> dict:
     now_utc = datetime.now(timezone.utc)
     due_schedules = await ChannelService.due_schedules(db)
     results = []
+    full = set()  # channels that YouTube takes nothing more from today
 
     for schedule in due_schedules:
+        if schedule.channel_id in full:
+            continue
         try:
             updated = await DistributionService.execute_publishing_upload(db=db, schedule_id=schedule.id)
+            if updated.channel_id and updated.status == "scheduled":
+                full.add(updated.channel_id)
             results.append({
                 "schedule_id": schedule.id,
                 "slot_name": schedule.slot_name,

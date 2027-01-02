@@ -24,6 +24,10 @@ class PublishError(RuntimeError):
     """An upload failed for a reason worth showing to the owner."""
 
 
+class DailyLimitError(PublishError):
+    """YouTube accepts no more videos from this channel today. Trying again later helps."""
+
+
 # ---------------- YouTube ----------------
 
 async def _file_chunks(path: str, size: int = 1024 * 1024) -> AsyncIterator[bytes]:
@@ -71,6 +75,8 @@ async def publish_youtube(
                 break
             await asyncio.sleep(2**attempt)
         if start.status_code != 200 or "Location" not in start.headers:
+            if "uploadLimitExceeded" in start.text or "quotaExceeded" in start.text:
+                raise DailyLimitError("YouTube takes no more videos today. VANTYX tries again by itself.")
             raise PublishError(f"YouTube refused the upload: {start.text[:300]}")
 
         # Not retried: a dropped response could mean the video was already created.

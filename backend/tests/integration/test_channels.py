@@ -513,3 +513,39 @@ async def test_expired_token_is_rejected():
 async def test_instagram_errors_reach_the_owner():
     with pytest.raises(PublishError, match="bad video"):
         InstagramClient._json(httpx.Response(400, json={"error": {"message": "bad video"}}), "upload")
+
+
+async def test_youtubes_daily_limit_makes_videos_wait_instead_of_fail(async_client, async_db_session, video, monkeypatch):
+    monkeypatch.setattr(settings, "MOCK_YOUTUBE_PUBLISHING", False)
+    db = async_db_session
+    tries = []
+
+    async def fake_upload(*args, ai_generated=False, publish_at=None):
+        tries.append(publish_at)
+        if len(tries) == 1:
+            raise publishers.DailyLimitError("No more today.")
+        return PublishResult(f"vid{len(tries)}", "https://youtube.com/shorts/vid")
+
+    monkeypatch.setattr("app.modules.channels.service.publish_youtube", fake_upload)
+    channel = await make_channel(async_client, auto_approve=True)
+    account = YouTubeAccount(
+        channel_id=f"UC_{uuid.uuid4().hex[:8]}", channel_title="x", access_token=encrypt_token("t"),
+        token_expiry=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    db.add(account)
+    await db.commit()
+    await ChannelService.attach_youtube(db, await db.get(Channel, channel["id"]), account)
+    first = await db.get(PublishSchedule, (await queue(async_client, video, channel)).json()[0]["id"])
+    copied = {c.key: getattr(first, c.key) for c in PublishSchedule.__table__.columns if c.key not in ("id", "created_at", "updated_at")}
+    db.add(PublishSchedule(**{**copied, "scheduled_time": first.scheduled_time + timedelta(hours=1)}))
+    await db.commit()
+
+    async def post():
+        return (await async_client.post("/api/v1/distribution/publish-due")).json()["results"]
+
+    assert [r["status"] for r in await post()] == ["scheduled"]  # the second video is not even tried
+    assert await post() == [] and len(tries) == 1  # the channel rests first
+    for schedule in (await db.execute(select(PublishSchedule))).scalars():
+        schedule.updated_at = datetime.now(timezone.utc) - timedelta(hours=4)
+    await db.commit()
+    assert [r["status"] for r in await post()] == ["uploaded", "uploaded"]
