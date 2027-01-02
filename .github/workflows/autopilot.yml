@@ -76,7 +76,7 @@ jobs:
         if: steps.setup.outputs.ready
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq ffmpeg fonts-liberation libgl1 libegl1 libfontconfig1
+          sudo apt-get install -yq ffmpeg fonts-liberation fonts-montserrat fonts-noto-color-emoji libgl1 libegl1 libfontconfig1
           pip install -e ".[autopilot]"
       - name: Keep the voice and speech models between runs
         if: steps.setup.outputs.ready

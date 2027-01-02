@@ -61,6 +61,7 @@ const CONTENT: Record<ContentMode, string> = {
 };
 const STORIES: Record<StoryType, string> = {
   animated: 'Animated stories with a twist',
+  crazy: 'Crazy true stories with paper people',
   news: 'Viral news and trends',
   drama: 'Drama',
   horror: 'Horror and mystery',

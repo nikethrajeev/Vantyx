@@ -47,7 +47,7 @@ def missing_setup(channel: Channel) -> List[str]:
     missing = []
     if not settings.GEMINI_API_KEY:
         missing.append("GEMINI_API_KEY")
-    if channel.content_mode == "stories" and channel.story_types != ["animated"] and not settings.PIXABAY_API_KEY:
+    if channel.content_mode == "stories" and not set(channel.story_types or ["?"]) <= {"animated", "crazy"} and not settings.PIXABAY_API_KEY:
         missing.append("PIXABAY_API_KEY")
     only_topic = channel.content_mode == "stories" and channel.story_types == ["topic"]
     if (channel.content_mode == "clips" or only_topic) and not (channel.topic or "").strip():
@@ -197,7 +197,7 @@ class Autopilot:
         avoid = list(dict.fromkeys(t for s in recent for t in (s.title, (s.raw_metadata or {}).get("topic")) if t))
         kinds = [
             k for k in stories.STORY_TYPES
-            if (k in channel.story_types if channel.story_types else k != "topic") and (k != "topic" or channel.topic)
+            if (k in channel.story_types if channel.story_types else k not in ("topic", "crazy")) and (k != "topic" or channel.topic)
         ]
         made_here = sum(1 for s in recent if (s.raw_metadata or {}).get("channel_id") == channel.id)
 
@@ -225,7 +225,7 @@ class Autopilot:
         path = Path(settings.EXPORT_DIR).resolve() / f"{name}.mp4"
         path.parent.mkdir(parents=True, exist_ok=True)
         length = await stories.make_story_video(story, channel.voice or "", path, library)
-        if story.kind in ("topic", "animated"):
+        if story.kind in ("topic", "animated", "crazy"):
             await audit.check(path)
         source = await cls._add_source(
             db, name, story.title, story.description, STORY, "https://pixabay.com", length,

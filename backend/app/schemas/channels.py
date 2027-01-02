@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.core.config import settings
 
 ContentMode = Literal["manual", "clips", "stories"]
-StoryType = Literal["news", "drama", "horror", "facts", "topic", "animated"]
+StoryType = Literal["news", "drama", "horror", "facts", "topic", "animated", "crazy"]
 
 
 def _clean_slots(slots: List[str]) -> List[str]:

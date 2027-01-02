@@ -24,6 +24,7 @@ ENDING_SECONDS = 1.2
 GROUNDED = ("news", "facts", "topic")
 STORY_TYPES = {
     "animated": "an original cartoon with a twist",  # written and drawn by cartoon.py
+    "crazy": "a crazy true story acted by paper people",  # written by crazy.py, drawn by stage.py
     # Listed in the order a channel rotates through them
     "drama": "an original first-person drama (family, revenge, relationships or work) with a satisfying twist",
     "facts": "an amazing true story from history, science or the world",
@@ -48,6 +49,7 @@ class Story:
     ending: str = ""  # big words on the last picture
     scenes: list = field(default_factory=list)  # drawings for an animated story
     mood: str = "playful"
+    voices: dict = field(default_factory=dict)  # for each speaking character, a voice and a way of acting
 
 
 def _prompt(kind: str, topic: str, avoid: List[str], material: List[sources.Material], notes: str = "") -> str:
@@ -183,6 +185,10 @@ async def write_story(kind: str, topic: str, avoid: List[str], notes: str = "") 
         from app.modules.autopilot import cartoon
 
         return await cartoon.write(topic, avoid, notes)
+    if kind == "crazy":
+        from app.modules.autopilot import crazy
+
+        return await crazy.write(topic, avoid, notes)
     material: List[sources.Material] = []
     if kind in GROUNDED:
         used = {a.lower() for a in avoid}
@@ -267,6 +273,10 @@ async def make_story_video(
     story: Story, voice_name: str, destination: Path, library: Sequence[Gameplay] = ()
 ) -> float:
     """Create the finished vertical video. Returns its length in seconds. Gameplay from a `library` adds its credit."""
+    if story.kind == "crazy":
+        from app.modules.autopilot import crazy
+
+        return await crazy.film(story, destination)
     if story.scenes:
         from app.modules.autopilot import cartoon
 
