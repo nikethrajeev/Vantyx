@@ -506,7 +506,8 @@ def caption(c, words: str, u: float, length: float) -> None:
         if at <= u < end or (part is parts[-1] and end <= u < end + 0.15):
             big = any(w.strip(".,!?'\"").isupper() and len(w.strip(".,!?'\"")) > 2 for w in part.split())
             shown = part.upper()
-            size = min(150.0, 150 * 900 / skia.Font(_font(), 150).measureText(shown))
+            # The words jump in a little too big, and even then must stay inside the picture
+            size = min(150.0, 150 * 790 / skia.Font(_font(), 150).measureText(shown))
             c.save()
             c.translate(540, 1530)
             k = spring(u - at + 0.06, 17, 15)

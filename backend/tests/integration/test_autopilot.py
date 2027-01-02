@@ -667,3 +667,19 @@ async def test_every_video_is_also_posted_on_the_copying_channel(async_db_sessio
     assert len({s.scheduled_time for s, _ in both}) == 1 and {s.status for s, _ in both} == {"scheduled"}
     texts = {c.name: s.description for s, c in both}
     assert texts["Insta"].endswith("#reels #storytime") and texts["Main"].endswith("#mine #storytime #Shorts")
+
+
+async def test_one_bad_video_does_not_stop_the_channel(async_db_session, fake_stories, monkeypatch):
+    db = async_db_session
+    db.add(Channel(platform="youtube", name="Tales", slots=["10:00", "14:00"], content_mode="stories", story_types=["crazy"], auto_approve=True))
+    await db.commit()
+    checks = []
+
+    async def check(path):
+        checks.append(path)
+        if len(checks) == 1:
+            raise service.audit.AuditError("The words are cut off.")
+
+    monkeypatch.setattr(service.audit, "check", check)
+    run = await Autopilot.run(db)
+    assert run.videos_made >= 1 and run.problems == [] and len(checks) == run.videos_made + 1

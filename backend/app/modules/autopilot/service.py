@@ -35,6 +35,7 @@ from app.schemas.production import RenderSettingsInput
 STORY, CLIP = "ai_story", "reusable_clip"
 KEEP_POSTED_FOR = timedelta(days=14)
 STALE_RUN = timedelta(hours=3)
+BAD_VIDEOS = 2  # so many videos may fail their last check before a channel has to wait for the next run
 START_EVERY = timedelta(hours=5)
 _last_start: Optional[datetime] = None  # a new GitHub run takes minutes to appear in the database
 
@@ -115,6 +116,7 @@ class Autopilot:
         run_id = run.id
         problems: List[str] = []
         made = 0
+        bad: Dict[int, int] = {}
 
         rows = await db.execute(
             select(Channel.id, Channel.name)
@@ -135,6 +137,14 @@ class Autopilot:
                     made += count
                     if count:
                         still_waiting.append((channel_id, name))
+                except audit.AuditError as exc:  # only this one video was bad, so make another
+                    await cls._reset(db)
+                    logger.warning(f"[Autopilot] {name}: {exc}")
+                    bad[channel_id] = bad.get(channel_id, 0) + 1
+                    if bad[channel_id] <= BAD_VIDEOS:
+                        still_waiting.append((channel_id, name))
+                    else:
+                        problems.append(f"{name}: {exc}"[:400])
                 except Exception as exc:
                     await cls._reset(db)
                     known = isinstance(exc, (SetupError, AIError, RuntimeError, ValueError))
