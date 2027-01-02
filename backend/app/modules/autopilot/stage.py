@@ -239,7 +239,7 @@ def person(c, role: Role, x: float, y: float, k: float, u: float, talk: float, f
     look, fallen = a.pop("look", (0.0, 0.0)), a.pop("fallen", 0.0)
     hold = None
     if role.holds:
-        hold = (1, lambda c: thing(c, role.holds, 8, -58, 200, -8 + 5 * math.sin(u * 4)), False)
+        hold = (1, lambda c: thing(c, role.holds, 14, -92, 290, -8 + 5 * math.sin(u * 4)), False)
     c.save()
     if fallen:
         c.translate(x, y)
@@ -375,6 +375,19 @@ def _star(s: Shot) -> int:
 
 
 def draw(c, s: Shot, u: float, length: float, loud: Dict[str, float]) -> None:
+    if length > 2.3 and u > length * 0.52 and s.shot in ("wide", "thing", "card"):  # nothing stays the same for long
+        k = 1.28 + 0.06 * (u - length * 0.52)
+        c.save()
+        c.translate(540, 900)
+        c.scale(k, k)
+        c.translate(-540, -900)
+        _draw(c, s, u, loud)
+        c.restore()
+    else:
+        _draw(c, s, u, loud)
+
+
+def _draw(c, s: Shot, u: float, loud: Dict[str, float]) -> None:
     shake = 14 * math.exp(-5 * u) if s.effect in ("shake", "zap") else 0
     face = (540.0, 820.0)
     sign_y = 250
@@ -415,11 +428,11 @@ def draw(c, s: Shot, u: float, length: float, loud: Dict[str, float]) -> None:
         if s.thing and s.effect != "falling things" and not any(r.holds for r in s.roles):
             k = spring(u - 0.25)
             if k > 0.02:
-                thing(c, s.thing, 850 if len(s.roles) == 1 else 540, 620 + 12 * math.sin(u * 3), 300 * k, 6 * math.sin(u * 2.5))
+                thing(c, s.thing, 850 if len(s.roles) == 1 else 540, 560 + 12 * math.sin(u * 3), 380 * k, 6 * math.sin(u * 2.5))
     if s.effect == "police lights":
         police_lights(c, u)
     over(c, s, u, *face)
-    if s.sign and s.shot != "screen":
+    if s.sign and s.shot == "card":
         plate(c, s.sign, sign_y, u)
 
 
@@ -519,6 +532,8 @@ def frame(c, s: Shot, u: float, length: float, spoken: float, loud: Dict[str, fl
     c.translate(-540, -960)
     draw(c, s, u, length, loud)
     c.restore()
+    if s.sign and s.shot not in ("screen", "card"):  # never cut off by the camera
+        plate(c, s.sign, 190 if s.shot == "close" else 230, u)
     c.drawImageRect(_edge(), skia.Rect.MakeWH(WIDTH, HEIGHT), SMOOTH)
     caption(c, s.line, u - LEAD, spoken)
 
