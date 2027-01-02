@@ -54,17 +54,20 @@ def _prompt(items: Sequence[sources.Material], topic: str, avoid: Sequence[str],
         "A friendly narrator tells it, and the characters interrupt with very short funny lines.",
         f"The channel is about: {topic}." if topic else "",
         "Choose the ONE numbered item below with the craziest, funniest story about people: a stupid plan, a strange rule, a silly war, an animal with a job, a clever trick, a huge mistake. Buildings, machines and lists of facts are boring; only use them when a person does something absurd. Skip items about murder, "
-        "suicide, sexual matters, abuse, massacres, disasters with many deaths, religion, current politics or a living private person. "
+        "weapons, bombing, suicide, sexual matters, abuse, massacres, disasters with many deaths, religion, current politics or a living private person. "
         'If none fits, answer {"skip": true}.',
         "TRUTH. Everything the narrator says must be stated in the item. Never add numbers, dates, causes or results that are not there. "
         "The characters' own short lines are jokes you invent; they must not add facts. Never say a real person's name; say 'this man' or "
         "'the king'.",
-        "HOW A LOVED VIDEO WORKS. Line 1 is the craziest fact in at most 8 words; someone who hears only this line must ask 'WHAT?!'. Every line adds something new or a joke. Short spoken "
-        "sentences of 2 to 11 words. Tell it in order, so that one thing leads to the next: the plan, why it seemed smart, what went wrong, what happened in the end. Someone explains their stupid plan, someone else reacts like a normal person would (\"...So?\", \"Sir, why are you WET?\"). The best surprise comes near the end, then "
-        "one last dry joke. Say once near the end that it is a true story. Example of the tone: 'This man robbed TWO BANKS / with NO MASK. / "
-        "Why? He thought he was INVISIBLE. / A friend told him a SECRET. / (friend) LEMON JUICE is invisible ink. / (robber) ...So? / "
-        "(friend) So put it on your FACE. / (robber) GENIUS.'",
-        "Write 16 to 24 shots and 75 to 125 words in total. Each shot has one line by one speaker. The narrator speaks most lines; at most "
+        "HOW A LOVED VIDEO WORKS. Line 1 is the craziest fact in at most 8 words; someone who hears only this line must ask 'WHAT?!'. "
+        "Then tell it in order, so that one thing leads to the next: who wanted what, the strange idea, why it seemed smart, what they did, "
+        "what went wrong, and how it ENDED. A viewer who knows nothing must understand every step, and the ending is the best part. Short "
+        "spoken sentences of 2 to 11 words. The characters react like normal people to something absurd: doubt, a dry question, panic, false "
+        "pride. Each joke belongs to this story only and is never repeated. After the ending, say that it is a true story, then finish with one "
+        "dry joke that looks back at line 1.",
+        "For the tone only, from another video; never reuse its words: 'This man robbed TWO BANKS with NO MASK. Why? He thought he was "
+        "INVISIBLE. A friend told him LEMON JUICE is invisible ink. So he put it on his FACE. Then he smiled at every camera.'",
+        "Write 17 to 24 shots and 85 to 130 words in total. Each shot has one line by one speaker. The line holds only the spoken words, never the speaker's name. The narrator speaks most lines; at most "
         f"{MAX_SPEAKERS} characters may speak, 5 to 9 lines together. Put 1 or 2 important words of a line in CAPITALS.",
         "PEOPLE: 2 to 4, each with a short id. Design them to fit the time and the job. "
         f"outfit: {', '.join(paper.OUTFITS)}. color: {', '.join(paper.COLORS)}. hair: {', '.join(paper.HAIRS)}. hair_color: "
@@ -128,10 +131,11 @@ def parse(data: Dict[str, Any], items: Sequence[sources.Material]) -> Story:
         shots: List[Shot] = []
         for raw in data["shots"]:
             line = " ".join(re.sub(r"[*_<>\[\]]", "", str(raw.get("line") or "")).split())
-            if not line:
-                continue
             speaker = str(raw.get("speaker") or "").strip().lower()
             speaker = speaker if speaker in people else ""
+            line = re.sub(r"^\(?(?:narrator|" + "|".join(map(re.escape, people)) + r")\)?\s*[:)]\s*|^\([^)]{1,20}\)\s*", "", line, flags=re.IGNORECASE)
+            if not line:
+                continue
             roles = []
             for person in (raw.get("people") or [])[:3]:
                 name = str(person.get("id") or "").strip().lower()
@@ -153,7 +157,7 @@ def parse(data: Dict[str, Any], items: Sequence[sources.Material]) -> Story:
         raise AIError("The AI's crazy story was incomplete.") from exc
     words = sum(len(s.line.split()) for s in shots)
     speakers = {s.speaker for s in shots if s.speaker}
-    if not title or not 12 <= len(shots) <= 28 or not 55 <= words <= 145:
+    if not title or not 14 <= len(shots) <= 28 or not 65 <= words <= 150:
         raise AIError(f"The AI's crazy story had the wrong length ({len(shots)} shots, {words} words).")
     if len(speakers) > MAX_SPEAKERS or sum(not s.speaker for s in shots) < 6:
         raise AIError("The AI's crazy story had too many speakers.")
@@ -169,29 +173,37 @@ def parse(data: Dict[str, Any], items: Sequence[sources.Material]) -> Story:
     return story
 
 
-async def wrong_facts(story: Story, source: sources.Material) -> List[str]:
-    """What the narrator claims although the source does not say so."""
-    told = [s.line for s in story.scenes if not s.speaker]
+async def complaints(story: Story, source: sources.Material) -> List[str]:
+    """What a strict editor would not let through: untrue claims, and stories that are unclear, unfinished or repeat themselves."""
+    script = "\n".join(f"{s.speaker.upper() or 'NARRATOR'}: {s.line}" for s in story.scenes)
     answer = await ask_json(
-        "Check a short script against its source. List every claim by the narrator that the source contradicts or does not support, "
-        "including numbers, causes and results. Report only claims that would leave a viewer believing something false. Simplifying, leaving "
-        "things out, humour, exaggerated tone, 'this is a true story' and talking to the viewer are fine.\n"
-        f"SOURCE:\n{source.text}\n\nNARRATOR:\n" + "\n".join(told) + f"\nTITLE: {story.title}\n"
-        'Answer with JSON: {"wrong": [{"claim": text, "why": text}]}, empty when everything is supported.',
+        "You are the strict editor of a family-friendly channel with funny true stories. Check this short script against its source.\n"
+        "wrong: every claim by the NARRATOR or in the title that would leave a viewer believing something false, because the source contradicts "
+        "or does not support it, including numbers, causes and results. Simplifying, leaving things out, humour, 'this is a true story' and the "
+        "characters' invented jokes are fine.\n"
+        "weak: only serious problems for a viewer who knows nothing about it: a step is missing so that it makes no sense, the story stops "
+        "before telling how it ended although the source says so, a line or joke is repeated, a reply does not fit the line before it, or it is "
+        "too dark for a fun channel (killing, burning people, weapons used on people).\n"
+        f"SOURCE:\n{source.text}\n\nTITLE: {story.title}\nSCRIPT:\n{script}\n"
+        'Answer with JSON: {"wrong": [{"claim": text, "why": text}], "weak": [{"problem": text, "fix": text}]}. Empty lists when it is good.',
         temperature=0.0,
     )
-    return [str(w.get("claim"))[:100] for w in answer.get("wrong") or [] if isinstance(w, dict) and w.get("claim")]
+    found = [f"Not in the source: {w.get('claim')}" for w in answer.get("wrong") or [] if isinstance(w, dict) and w.get("claim")]
+    found += [f"{w.get('problem')} Fix: {w.get('fix')}" for w in answer.get("weak") or [] if isinstance(w, dict) and w.get("problem")]
+    lines = [re.sub(r"\W", "", line).lower() for line in story.lines]
+    found += [f"This line is said twice: {line}" for line, plain in zip(story.lines, lines) if lines.count(plain) > 1]
+    return [f[:260] for f in found]
 
 
-async def _repair(data: Dict[str, Any], wrong: Sequence[str], source: sources.Material) -> Dict[str, Any]:
-    """Change only the untrue lines and keep everything else."""
+async def _repair(data: Dict[str, Any], problems: Sequence[str], source: sources.Material) -> Dict[str, Any]:
+    """Change only what the editor complained about."""
     fixed = await ask_json(
-        "This short film script contains claims that its source does not support. Return the same JSON with only those lines changed, so "
-        "that they say just what the source states. Use plainer words or a smaller claim, or replace the line with another true and "
-        "surprising detail from the source. If the title is the problem, change the title. Keep the jokes, people, places, shots, order "
-        "and all fields. Keep each line under 12 words.\n"
-        f"UNSUPPORTED CLAIMS: {'; '.join(wrong)}\n\nSOURCE:\n{source.text}\n\nSCRIPT:\n{json.dumps(data, ensure_ascii=False)}",
-        temperature=0.4,
+        "This short film script was sent back by its editor. Return the same JSON with the problems solved and everything else unchanged. An "
+        "unsupported claim becomes a smaller claim that the source states, or another true and surprising detail from it. You may add, remove or "
+        "reorder shots when a step or the ending is missing; each new shot has all the same fields. Keep each line under 12 words, 17 to 24 "
+        "shots in total, and keep the jokes that work. A line holds only the spoken words.\n"
+        "PROBLEMS:\n- " + "\n- ".join(problems) + f"\n\nSOURCE:\n{source.text}\n\nSCRIPT:\n{json.dumps(data, ensure_ascii=False)}",
+        temperature=0.5,
     )
     return {**data, **fixed, "item": data["item"]}
 
@@ -210,12 +222,12 @@ async def write(topic: str, avoid: List[str], notes: str = "") -> Story:
             for _ in range(4):
                 story = parse(data, items)
                 source = next(m for m in items if m.topic == story.topic)
-                wrong = await wrong_facts(story, source)
-                if not wrong:
+                problems = await complaints(story, source)
+                if not problems:
                     return story
-                problem = AIError("The story was not fully true: " + "; ".join(wrong[:3]))
+                problem = AIError("The story did not pass its check: " + "; ".join(problems[:3]))
                 logger.info(f"[Crazy] {problem}")
-                data = await _repair(data, wrong[:8], source)
+                data = await _repair(data, problems[:8], source)
         except AIError as exc:
             logger.info(f"[Crazy] {exc}")
             problem = exc

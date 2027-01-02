@@ -17,7 +17,11 @@ from app.modules.autopilot.sources import Material  # noqa: E402
 ITEMS = [Material("Lemon juice bandit", "A man robbed two banks.", "Wikipedia")]
 
 
-def shot(line="This man robbed a bank", speaker="narrator", **more):
+COUNT = iter(range(10**6))
+
+
+def shot(line="", speaker="narrator", **more):
+    line = line or f"This man robbed the big bank {next(COUNT)}"
     return {"line": line, "speaker": speaker, "place": "city street", "shot": "wide", "thing": "", "effect": "", "sign": "",
             "people": [{"id": "Robber", "pose": "run", "mood": "smug", "holds": "💰"}], **more}
 
@@ -30,21 +34,32 @@ def answer(shots, **more):
 
 
 def test_directions_become_shots():
-    story = crazy.parse(answer([shot()] * 12 + [shot("Me?", "robber", shot="thing", people=[]), shot("It was old", shot="card", sign="")]), ITEMS)
+    story = crazy.parse(answer([shot() for _ in range(12)] + [shot("(Robber) Me?", "robber", shot="thing", people=[]), shot("It was old", shot="card", sign="")]), ITEMS)
     first, reply, card = story.scenes[0], story.scenes[12], story.scenes[13]
     assert first.roles[0].holds == "💰" and first.roles[0].person.extras == ("stubble",)
+    assert reply.line == "Me?"  # the name in front is never read aloud
     assert reply.shot == "close" and reply.roles[0].who == "robber"  # a speaker is always seen
     assert card.shot == "wide"  # a card without words makes no sense
     assert story.voices == {"robber": ("Puck", "goofy")} and story.mood == "sneaky" and story.hashtags == ["Funny"]
 
 
 @pytest.mark.parametrize("bad", [
-    {"title": "x"}, answer([shot()] * 3), answer([shot("word " * 20)] * 12), answer([shot("I am a robber", "robber")] * 14),
-    answer([shot()] * 12 + [shot("Hi", n) for n in ("robber", "cop", "friend")]), answer([shot()] * 14, item=7),
+    {"title": "x"}, answer([shot() for _ in range(3)]), answer([shot("word " * 20)] * 12), answer([shot("I am a robber", "robber")] * 14),
+    answer([shot() for _ in range(12)] + [shot("Hi", n) for n in ("robber", "cop", "friend")]), answer([shot() for _ in range(14)], item=7),
 ])
 def test_unusable_stories_are_refused(bad):
     with pytest.raises(AIError):
         crazy.parse(bad, ITEMS)
+
+
+async def test_the_editor_notices_repeated_lines(monkeypatch):
+    async def ask(prompt, **_):
+        return {"wrong": [], "weak": [{"problem": "No ending.", "fix": "Say how it ended."}]}
+
+    monkeypatch.setattr(crazy, "ask_json", ask)
+    story = crazy.parse(answer([shot() for _ in range(12)] + [shot("Oh no"), shot("Oh no!")]), ITEMS)
+    found = await crazy.complaints(story, ITEMS[0])
+    assert "No ending" in found[0] and sum("said twice" in f for f in found) == 2
 
 
 def test_only_objects_are_used_as_things():
@@ -57,11 +72,11 @@ async def test_untrue_lines_are_repaired_instead_of_starting_over(monkeypatch):
 
     async def ask(prompt, **_):
         asked.append(prompt)
-        if prompt.startswith("Check"):
+        if prompt.startswith("You are the strict editor"):
             return {"wrong": [{"claim": "He flew", "why": "no"}]} if "He flew" in prompt else {"wrong": []}
         if prompt.startswith("This short film script"):
-            return {"shots": [shot()] * 14}
-        return answer([shot()] * 13 + [shot("He flew")])
+            return {"shots": [shot() for _ in range(14)]}
+        return answer([shot() for _ in range(13)] + [shot("He flew")])
 
     async def found(avoid, wanted=14):
         return ITEMS
