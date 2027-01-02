@@ -1,6 +1,7 @@
 """Crazy true stories: finds one, writes it as a funny little film with talking paper people, and checks the facts."""
 
 import asyncio
+import json
 import random
 import re
 import tempfile
@@ -41,7 +42,7 @@ async def material(avoid: Sequence[str], wanted: int = 14) -> List[sources.Mater
                 for article in data.get("pages", {}).values():
                     text = re.sub(r"\n=+ .*? =+\n", "\n", article.get("extract") or "").strip()
                     if len(text) > 700:
-                        found.append(sources.Material(title, text[:3500], f"Facts from Wikipedia: {title}"))
+                        found.append(sources.Material(title, text[:5000], f"Facts from Wikipedia: {title}"))
     return found
 
 
@@ -172,7 +173,8 @@ async def wrong_facts(story: Story, source: sources.Material) -> List[str]:
     told = [s.line for s in story.scenes if not s.speaker]
     answer = await ask_json(
         "Check a short script against its source. List every claim by the narrator that the source contradicts or does not support, "
-        "including numbers, causes and results. Simplifying, humour, 'this is a true story' and talking to the viewer are fine.\n"
+        "including numbers, causes and results. Report only claims that would leave a viewer believing something false. Simplifying, leaving "
+        "things out, humour, exaggerated tone, 'this is a true story' and talking to the viewer are fine.\n"
         f"SOURCE:\n{source.text}\n\nNARRATOR:\n" + "\n".join(told) + f"\nTITLE: {story.title}\n"
         'Answer with JSON: {"wrong": [{"claim": text, "why": text}]}, empty when everything is supported.',
         temperature=0.0,
@@ -180,24 +182,39 @@ async def wrong_facts(story: Story, source: sources.Material) -> List[str]:
     return [str(w.get("claim"))[:100] for w in answer.get("wrong") or [] if isinstance(w, dict) and w.get("claim")]
 
 
+async def _repair(data: Dict[str, Any], wrong: Sequence[str], source: sources.Material) -> Dict[str, Any]:
+    """Change only the untrue lines and keep everything else."""
+    fixed = await ask_json(
+        "This short film script contains claims that its source does not support. Return the same JSON with only those lines changed, so "
+        "that they say just what the source states. Use plainer words or a smaller claim, or replace the line with another true and "
+        "surprising detail from the source. If the title is the problem, change the title. Keep the jokes, people, places, shots, order "
+        "and all fields. Keep each line under 12 words.\n"
+        f"UNSUPPORTED CLAIMS: {'; '.join(wrong)}\n\nSOURCE:\n{source.text}\n\nSCRIPT:\n{json.dumps(data, ensure_ascii=False)}",
+        temperature=0.4,
+    )
+    return {**data, **fixed, "item": data["item"]}
+
+
 async def write(topic: str, avoid: List[str], notes: str = "") -> Story:
     items = await material(avoid)
     if not items:
         raise AIError("No strange true story was found this time.")
     problem = AIError("No story.")
-    extra = ""
-    for _ in range(4):
+    for _ in range(3):
         try:
-            data = await ask_json(_prompt(items, topic, avoid, notes) + extra, temperature=1.0)
+            data = await ask_json(_prompt(items, topic, avoid, notes), temperature=1.0)
             if data.get("skip"):
                 items = await material(avoid) or items
                 raise AIError("None of the strange stories fitted.")
-            story = parse(data, items)
-            wrong = await wrong_facts(story, next(m for m in items if m.topic == story.topic))
-            if wrong:
-                extra = "\nAn earlier try was rejected because the source does not say: " + "; ".join(wrong[:5])
-                raise AIError("The story was not fully true: " + "; ".join(wrong[:3]))
-            return story
+            for _ in range(4):
+                story = parse(data, items)
+                source = next(m for m in items if m.topic == story.topic)
+                wrong = await wrong_facts(story, source)
+                if not wrong:
+                    return story
+                problem = AIError("The story was not fully true: " + "; ".join(wrong[:3]))
+                logger.info(f"[Crazy] {problem}")
+                data = await _repair(data, wrong[:8], source)
         except AIError as exc:
             logger.info(f"[Crazy] {exc}")
             problem = exc

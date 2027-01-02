@@ -5,11 +5,13 @@ import json
 import sys
 from pathlib import Path
 
-from app.modules.autopilot import audit, crazy
+from app.modules.autopilot import audit, crazy, speech
 
 
 async def main(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
+    speech.speak([speech.Turn("This is a test.", "Narrator", speech.NARRATOR, speech.NARRATOR_STYLE)])
+    print("The narrator's voice works.", flush=True)
     story = await crazy.write("", [])
     print(f"{story.title}\n{story.description}\nFrom: {story.topic}\n")
     for s in story.scenes:

@@ -52,22 +52,24 @@ def test_only_objects_are_used_as_things():
     assert not any(crazy._emoji(x) for x in ("😀", "👮", "🤷", "bank", "", None, "7"))
 
 
-async def test_a_story_with_invented_facts_is_written_again(monkeypatch):
+async def test_untrue_lines_are_repaired_instead_of_starting_over(monkeypatch):
     asked = []
 
     async def ask(prompt, **_):
         asked.append(prompt)
         if prompt.startswith("Check"):
-            return {"wrong": [{"claim": "He flew", "why": "no"}]} if len(asked) == 2 else {"wrong": []}
-        return answer([shot()] * 14)
+            return {"wrong": [{"claim": "He flew", "why": "no"}]} if "He flew" in prompt else {"wrong": []}
+        if prompt.startswith("This short film script"):
+            return {"shots": [shot()] * 14}
+        return answer([shot()] * 13 + [shot("He flew")])
 
-    async def found(avoid, wanted=8):
+    async def found(avoid, wanted=14):
         return ITEMS
 
     monkeypatch.setattr(crazy, "ask_json", ask)
     monkeypatch.setattr(crazy, "material", found)
     story = await crazy.write("", [])
-    assert story.topic == "Lemon juice bandit" and len(asked) == 4 and "He flew" in asked[2]
+    assert len(asked) == 4 and story.title == "He wore lemon juice" and "He flew" not in story.lines
 
 
 # ---------------- voices ----------------
