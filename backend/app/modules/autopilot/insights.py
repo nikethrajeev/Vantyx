@@ -237,3 +237,35 @@ async def popular_for_channel(db: AsyncSession, channel: Channel) -> List[Popula
         raise ValueError("Connect a YouTube channel first.")
     async with client_for(token) as client:
         return (await popular_shorts(client, _search_for(channel)))[:15]
+
+
+async def channel_numbers(db: AsyncSession, channel: Channel) -> Dict[str, Any]:
+    """YouTube's own numbers for one channel and its newest public videos. Nothing here is estimated."""
+    from app.modules.distribution.service import DistributionService
+
+    account = await db.get(YouTubeAccount, channel.youtube_account_id) if channel.youtube_account_id else None
+    if not account or account.channel_id != channel.external_id:
+        raise ValueError(f"Connect '{channel.name}' to YouTube first.")
+    token = await DistributionService.get_valid_access_token(db, account)
+    await db.commit()
+    async with client_for(token) as client:
+        mine = await _get(client, "channels", part="statistics,contentDetails", mine="true")
+        if not mine:
+            raise ValueError("YouTube did not find this channel.")
+        uploads = await _get(client, "playlistItems", part="contentDetails", maxResults=50,
+                             playlistId=mine[0]["contentDetails"]["relatedPlaylists"]["uploads"])
+        ids = [item["contentDetails"]["videoId"] for item in uploads]
+        found = await _get(client, "videos", part="snippet,statistics,status", id=",".join(ids)) if ids else []
+    totals = mine[0].get("statistics", {})
+    videos = [
+        {
+            "title": unescape(v["snippet"]["title"]), "url": f"https://youtube.com/shorts/{v['id']}",
+            "published_at": v["snippet"]["publishedAt"], "views": int(v["statistics"].get("viewCount") or 0),
+            "likes": int(v["statistics"].get("likeCount") or 0), "comments": int(v["statistics"].get("commentCount") or 0),
+        }
+        for v in found if v.get("status", {}).get("privacyStatus") == "public"
+    ]
+    return {
+        "subscribers": int(totals.get("subscriberCount") or 0), "views": int(totals.get("viewCount") or 0),
+        "videos": sorted(videos, key=lambda v: v["published_at"], reverse=True),
+    }

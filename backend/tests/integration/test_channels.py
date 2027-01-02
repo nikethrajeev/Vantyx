@@ -549,3 +549,34 @@ async def test_youtubes_daily_limit_makes_videos_wait_instead_of_fail(async_clie
         schedule.updated_at = datetime.now(timezone.utc) - timedelta(hours=4)
     await db.commit()
     assert [r["status"] for r in await post()] == ["uploaded", "uploaded"]
+
+
+async def test_the_numbers_page_shows_only_what_youtube_counts(async_client, async_db_session, monkeypatch):
+    from app.modules.autopilot import insights
+
+    def answer(request):
+        kind = request.url.path.rsplit("/", 1)[1]
+        video = {"snippet": {"title": "Lemons &amp; banks", "publishedAt": "2027-01-02T08:30:00Z"}}
+        return httpx.Response(200, json={"items": {
+            "channels": [{"statistics": {"subscriberCount": "3", "viewCount": "40"}, "contentDetails": {"relatedPlaylists": {"uploads": "UU"}}}],
+            "playlistItems": [{"contentDetails": {"videoId": v}} for v in ("a", "b")],
+            "videos": [
+                {"id": "a", **video, "statistics": {"viewCount": "40", "likeCount": "2"}, "status": {"privacyStatus": "public"}},
+                {"id": "b", **video, "statistics": {}, "status": {"privacyStatus": "private"}},
+            ],
+        }[kind]})
+
+    monkeypatch.setattr(insights, "client_for", lambda token: httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    db = async_db_session
+    channel = await make_channel(async_client)
+    assert (await async_client.get(f"{API}/{channel['id']}/numbers")).status_code == 400  # not connected yet
+    account = YouTubeAccount(
+        channel_id=f"UC_{uuid.uuid4().hex[:8]}", channel_title="x", access_token=encrypt_token("t"),
+        token_expiry=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    db.add(account)
+    await db.commit()
+    await ChannelService.attach_youtube(db, await db.get(Channel, channel["id"]), account)
+    numbers = (await async_client.get(f"{API}/{channel['id']}/numbers")).json()
+    assert numbers["subscribers"] == 3 and numbers["views"] == 40
+    assert [(v["title"], v["views"], v["likes"], v["comments"]) for v in numbers["videos"]] == [("Lemons & banks", 40, 2, 0)]

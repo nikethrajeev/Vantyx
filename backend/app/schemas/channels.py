@@ -104,6 +104,21 @@ class PopularShort(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class VideoNumbers(BaseModel):
+    title: str
+    url: str
+    published_at: datetime
+    views: int
+    likes: int
+    comments: int
+
+
+class ChannelNumbers(BaseModel):
+    subscribers: int
+    views: int
+    videos: List[VideoNumbers]
+
+
 class QueueItem(BaseModel):
     id: int
     channel_id: int

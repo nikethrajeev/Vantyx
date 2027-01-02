@@ -26,6 +26,7 @@ from app.schemas.channels import (
     ChannelCreate,
     ChannelResponse,
     ChannelUpdate,
+    ChannelNumbers,
     PopularShort,
     QueueItem,
     QueueItemUpdate,
@@ -320,6 +321,20 @@ async def popular(channel_id: int, db: AsyncSession = Depends(get_db)):
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="YouTube did not answer. The free limit is 100 searches a day, so try again tomorrow.",
         )
+
+
+@router.get("/{channel_id}/numbers", response_model=ChannelNumbers)
+async def numbers(channel_id: int, db: AsyncSession = Depends(get_db)):
+    """Real views, likes and comments, straight from YouTube."""
+    from app.modules.autopilot.insights import channel_numbers
+
+    try:
+        return await channel_numbers(db, await _get(db, channel_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except httpx.HTTPError as exc:
+        logger.warning(f"[Channels] Channel numbers unavailable: {type(exc).__name__}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="YouTube did not answer. Try again later.")
 
 
 @router.post("/{channel_id}/connect")

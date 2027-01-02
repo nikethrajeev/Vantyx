@@ -53,8 +53,8 @@ const SECTION_TITLES: Record<NavigationSection, { title: string; subtitle: strin
     subtitle: 'Persistent end-to-end execution and 7-stage workflow pipeline (Milestone 07)',
   },
   analytics: {
-    title: 'Audience Intelligence',
-    subtitle: 'Retention metrics and feedback loop optimization (Milestone 08)',
+    title: 'Analytics',
+    subtitle: 'Real numbers from YouTube',
   },
   settings: {
     title: 'System Configuration',

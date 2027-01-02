@@ -74,6 +74,13 @@ export interface PopularShort {
   channel: string;
 }
 
+export interface ChannelNumbers {
+  subscribers: number;
+  views: number;
+  videos: { title: string; url: string; published_at: string; views: number; likes: number; comments: number }[];
+}
+
+export const getNumbers = (id: number) => request<ChannelNumbers>(`${BASE}/${id}/numbers`);
 export const listPopular = (id: number) => request<PopularShort[]>(`${BASE}/${id}/popular`);
 
 export const listQueue = () => request<QueueItem[]>(`${BASE}/queue`);
